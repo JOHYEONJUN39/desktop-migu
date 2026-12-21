@@ -1,0 +1,27 @@
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION MIGU_VERSION_MAJOR,MIGU_VERSION_MINOR,MIGU_VERSION_PATCH,0
+PRODUCTVERSION MIGU_VERSION_MAJOR,MIGU_VERSION_MINOR,MIGU_VERSION_PATCH,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Desktop Migu"
+            VALUE "FileVersion", MIGU_VERSION_STRING
+            VALUE "InternalName", "Migu"
+            // The artist, Yomene, spelled in UTF-16 so no code page can garble it.
+            VALUE "LegalCopyright", L"\xC791\xAC00 \xC694\xBA54\xB124 (Instagram @yomene_39, X @vocaloid_x39)"
+            VALUE "OriginalFilename", "Desktop Migu.exe"
+            VALUE "ProductName", "Desktop Migu"
+            VALUE "ProductVersion", MIGU_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

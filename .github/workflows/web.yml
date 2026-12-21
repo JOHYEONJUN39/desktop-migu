@@ -1,0 +1,83 @@
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/web.yml"
+      - "vercel.json"
+      - "web/**"
+      - "src/**"
+      - "assets/**"
+      - "tools/wasm.sh"
+      - "tools/release-env.sh"
+      - "tools/bake_voice.rs"
+      - "LICENSE"
+      - "CREDITS.md"
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: Release
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+      VERCEL_TELEMETRY_DISABLED: "1"
+    steps:
+      # Release tags can precede later changes to the website.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The release workflow calls us again after uploading both downloads.
+      - name: Check that both downloads are available
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="$RUNNER_TEMP/latest.json"
+          status=$(curl -sS -o "$release" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/latest")
+          case "$status" in
+            404) echo "Waiting for the first release."; exit 0 ;;
+            200) ;;
+            *) echo "::error::Could not check the latest release (HTTP $status)"; exit 1 ;;
+          esac
+          if jq -e '[.assets[] | select(.state == "uploaded" and .size > 0) | .name]
+              | index("Desktop-Migu-macOS-arm64.zip") and index("Desktop-Migu-Windows-x64.zip")' "$release" >/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Waiting for the macOS and Windows archives."
+          fi
+      - name: Prepare Rust and WebAssembly
+        if: steps.release.outputs.ready == 'true'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.122 --locked
+      - name: Build and publish the static site
+        if: steps.release.outputs.ready == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          : "${VERCEL_TOKEN:?Set VERCEL_TOKEN in the Release environment}"
+          : "${VERCEL_ORG_ID:?Set VERCEL_ORG_ID in the Release environment}"
+          : "${VERCEL_PROJECT_ID:?Set VERCEL_PROJECT_ID in the Release environment}"
+          npx --yes vercel@69.6.1 pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@69.6.1 build --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@69.6.1 deploy --prebuilt --prod --token="$VERCEL_TOKEN"

@@ -1,0 +1,22 @@
+# Cargo and release packages
+target/
+/dist/
+*.app/
+
+# Local tools and operating system files
+.omc/
+.omx/
+.venv/
+__pycache__/
+*.blend1
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+
+# Astro and Vercel
+node_modules/
+.astro/
+.vercel/
+/web/public/pet/

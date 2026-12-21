@@ -1,0 +1,70 @@
+# Desktop Migu
+
+<img align="right" src="web/public/images/still.png" alt="앉아 있는 밐빵이" width="160">
+
+커서에 매달려 그네를 타고 창 위에 걸터앉는 3D 데스크톱 펫, **밐빵이**입니다.
+Rust와 wgpu로 만든 하츠네 미쿠 비공식 팬 프로젝트입니다.
+
+커서를 좌우로 두세 번 흔들어 보세요. 밐빵이가 달려와 두 손으로 커서를 잡으면 천천히 그네를 태워 주세요. 너무 세게 흔들어서 토라졌다면 머리를 살살 쓰다듬어 주세요.
+
+## 실행하기
+
+[Mac용 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-macOS-arm64.zip) 또는 [Windows용 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip)을 받아 압축을 풀고 `Desktop Migu.app` 또는 `Desktop Migu.exe`를 여세요.
+
+처음에는 튜토리얼 창이 열립니다. 마지막에 밐빵이를 들어 올리면 바탕화면으로 데려올 수 있어요.
+
+### 소스에서 빌드하기
+
+[Rust와 Cargo](https://rustup.rs/)를 설치한 뒤 프로젝트 루트에서 실행하세요. 모델과 음성 154개가 실행 파일에 포함됩니다.
+
+```sh
+cargo run --release --locked
+```
+
+| 환경 | 실행 조건 |
+| --- | --- |
+| macOS | 배포 스크립트는 현재 Mac의 아키텍처로 빌드합니다. 웹사이트에서 제공하는 빌드는 Apple Silicon용입니다. |
+| Windows | 데스크톱 모드에는 DirectX 12가 필요합니다. |
+| Linux | 빌드에 ALSA와 X11 개발 라이브러리가 필요합니다. 데스크톱 모드는 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. Wayland에서는 창 모드로 열립니다. |
+
+창 안에서만 놀려면 명령 끝에 `-- --windowed`를, 튜토리얼을 다시 보려면 `-- --tutorial`을 붙이세요. 테스트는 `cargo test --release --locked`로 실행합니다.
+
+### 웹 데모
+
+홈페이지는 Astro와 WebAssembly로 만듭니다. Node.js 24와 Rust를 설치한 뒤 저장소 루트에서 실행하세요.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.122 --locked
+npm --prefix web ci
+npm --prefix web run dev
+```
+
+[로컬 사이트](http://localhost:4321/)에서 확인하세요. [번역 문구](web/words.json)를 바꾸면 네 언어의 페이지에 반영됩니다. `tools/web.sh`로 배포용 파일을 `dist/site/`에 만들 수 있습니다. 웹사이트는 Google 태그 관리자를 사용합니다.
+
+### 릴리스와 배포
+
+- `v1.2.3` 형식의 태그를 푸시하면 [릴리스 워크플로](.github/workflows/release.yml)가 태그의 버전으로 macOS arm64와 Windows x64 앱을 빌드해 GitHub Releases에 올립니다. GitHub에서 직접 정식 릴리스를 게시한 경우에는 누락된 ZIP만 추가합니다.
+- 홈페이지는 GitHub에서 최신으로 지정한 릴리스의 ZIP을 내려받습니다. [다운로드 주소](web/src/site.js)에 쓰는 파일명은 각 버전에서 동일하게 유지하세요.
+- [웹 배포 워크플로](.github/workflows/web.yml)는 `main`에 웹사이트나 데모 관련 변경이 올라오거나 릴리스가 완료되면 실행됩니다. 최신 정식 릴리스에 macOS와 Windows ZIP이 모두 준비된 경우에만 최신 `main`을 Vercel에 배포합니다.
+
+처음 연결할 때는 Vercel 프로젝트의 루트 디렉터리를 저장소 최상위로 설정하고 `migu.mercen.net`을 연결하세요. GitHub의 `Release` 환경에 `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`를 시크릿으로 등록합니다. 중복 배포를 막기 위해 [Vercel 설정](vercel.json)에서 Git 자동 배포를 껐습니다.
+
+## 밐빵이와 놀기
+
+| 하고 싶은 일 | 이렇게 해 보세요 |
+| --- | --- |
+| 그네 태우기 | 커서를 흔들어 부른 뒤 매달리면 좌우로 움직이세요. 클릭하면 손을 놓습니다. |
+| 창 위에 앉히기 | 발이 창 윗변보다 높을 때 놓으세요. 창을 옮기면 밐빵이도 따라갑니다. |
+| 달래기 | 머리 위를 짧게 오가며 쓰다듬어 주세요. |
+| 소리 끄기 · 종료하기 | 메뉴 막대나 트레이의 밐빵이 아이콘을 누르세요. |
+
+데스크톱 모드에서는 커서 위치와 창의 위치·겹침 순서를 읽습니다. 창 내용을 캡처하거나 창 제목을 저장하지 않습니다. 동작 판단과 소리 재생은 기기에서 이루어집니다.
+
+## 크레딧과 라이선스
+
+작가 **요메네** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
+
+Hatsune Miku © Crypton Future Media, INC. 2007 · [피아프로 캐릭터 라이선스](https://piapro.jp/license/pcl/summary)
+
+[MIT 라이선스](LICENSE)는 소스 코드에만 적용됩니다. [크레딧과 이용 안내](CREDITS.md)

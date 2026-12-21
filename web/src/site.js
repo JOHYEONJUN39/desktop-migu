@@ -1,0 +1,14 @@
+import words from "../words.json";
+
+export { words };
+export const locales = Object.keys(words);
+export const language = (code) => code === "zh" ? "zh-Hans" : code;
+export const pageUrl = (site, code) => new URL(code ? `/${code}/` : "/", site).href;
+
+export const repository = "https://github.com/mercen-lee/desktop-migu";
+// GitHub resolves "latest" at click time. Keep these filenames in sync with the packagers.
+const latest = `${repository}/releases/latest/download/`;
+export const downloads = {
+  mac: latest + "Desktop-Migu-macOS-arm64.zip",
+  windows: latest + "Desktop-Migu-Windows-x64.zip",
+};

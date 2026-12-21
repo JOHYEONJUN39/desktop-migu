@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build release archives
+    if: github.event.deleted != true && github.event.release.prerelease != true
+    runs-on: macos-15
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Choose release tag
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a vX.Y.Z release tag" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Windows target
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Install Windows linker
+        run: brew install mingw-w64
+
+      - name: Package macOS and Windows
+        env:
+          MIGU_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          tools/package.sh
+          tools/package-windows.sh
+          unzip -t dist/Desktop-Migu-macOS-arm64.zip
+          unzip -t dist/Desktop-Migu-Windows-x64.zip
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.release.outputs.tag }}
+          path: |
+            dist/Desktop-Migu-macOS-arm64.zip
+            dist/Desktop-Migu-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.tag }}
+          path: dist
+
+      - name: Verify release archives
+        run: |
+          unzip -t dist/Desktop-Migu-macOS-arm64.zip
+          unzip -t dist/Desktop-Migu-Windows-x64.zip
+
+      - name: Create release or attach missing archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          mac=dist/Desktop-Migu-macOS-arm64.zip
+          windows=dist/Desktop-Migu-Windows-x64.zip
+          if ! release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets); then
+            test "$EVENT" = push
+            gh release create "$TAG" "$mac" "$windows" --verify-tag --generate-notes
+            exit 0
+          fi
+
+          # A release created in GitHub's UI may already have one or both files.
+          jq -e '(.isDraft or .isPrerelease) | not' <<< "$release" >/dev/null
+          missing=()
+          for file in "$mac" "$windows"; do
+            if ! jq -e --arg name "${file##*/}" 'any(.assets[]; .name == $name)' <<< "$release" >/dev/null; then
+              missing+=("$file")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$TAG" "${missing[@]}"
+          fi
+
+  deploy-web:
+    name: Deploy website
+    needs: publish
+    uses: ./.github/workflows/web.yml
+    secrets: inherit

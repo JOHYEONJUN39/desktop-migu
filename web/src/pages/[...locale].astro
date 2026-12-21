@@ -1,0 +1,170 @@
+---
+import { downloads, language, locales, pageUrl, repository, words } from "../site.js";
+
+export function getStaticPaths() {
+  return [undefined, ...locales].map((locale) => ({ params: { locale } }));
+}
+
+const locale = Astro.params.locale ?? "";
+const code = locale || "ko";
+const text = words[code];
+const url = pageUrl(Astro.site, locale);
+const image = new URL("/images/share.png", Astro.site).href;
+const app = {
+  "@type": "SoftwareApplication",
+  "@id": new URL("/#app", Astro.site).href,
+  name: "Desktop Migu",
+  applicationCategory: "EntertainmentApplication",
+  description: text.about,
+  url,
+  image,
+  operatingSystem: ["macOS (Apple silicon)", "Windows 10/11 (x64)"],
+  downloadUrl: Object.values(downloads),
+  inLanguage: locales.map(language),
+  isAccessibleForFree: true,
+  offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },
+};
+const website = { "@type": "WebSite", name: "Desktop Migu", url };
+const schema = { "@context": "https://schema.org", "@graph": locale ? [app] : [app, website] };
+const translations = locale ? { [code]: text } : words;
+const json = (data) => JSON.stringify(data).replaceAll("<", "\\u003c");
+---
+<!doctype html>
+<html lang={language(code)} data-locale={locale} class="no-js">
+<head>
+<meta charset="utf-8">
+<base href="/">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{text.title}</title>
+<meta name="description" content={text.about}>
+<meta name="theme-color" content="#ffffff">
+<meta name="robots" content="max-image-preview:large">
+<link rel="canonical" href={url}>
+{["", ...locales].map((key) => (
+  <link rel="alternate" hreflang={language(key) || "x-default"} href={pageUrl(Astro.site, key)} />
+))}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Desktop Migu">
+<meta property="og:locale" content={text.ogLocale}>
+<meta property="og:url" content={url}>
+<meta property="og:title" content={text.title}>
+<meta property="og:description" content={text.about}>
+<meta property="og:image" content={image}>
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Desktop Migu">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content={text.title}>
+<meta name="twitter:description" content={text.about}>
+<meta name="twitter:image" content={image}>
+<meta name="twitter:image:alt" content="Desktop Migu">
+<script type="application/ld+json" set:html={json(schema)} />
+<link rel="icon" type="image/png" href="/images/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script id="translations" type="application/json" set:html={json(translations)} />
+<script is:inline src="/words.js"></script>
+<script is:inline async src="https://www.googletagmanager.com/gtm.js?id=GTM-MK3MK3C6"></script>
+<script is:inline>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<script is:inline type="module" src="/app.js"></script>
+</head>
+<body>
+<main id="stage">
+  <h1 id="title">Desktop Migu</h1>
+  <p class="note" id="note"></p>
+  <div class="box back" aria-hidden="true">
+    <!-- One vanishing point, (170, -105). The flaps are drawn by box.js. -->
+    <svg viewBox="0 0 340 112">
+      <path class="side" d="M45 38 62.5 18 62.5 60 45 60ZM295 38 277.5 18 277.5 60 295 60Z"/>
+      <path class="inside" d="M62.5 18 277.5 18 277.5 60 62.5 60Z"/>
+      <path class="flap" id="left"/>
+      <path class="flap" id="right"/>
+      <path class="flap" id="rear"/>
+    </svg>
+  </div>
+  <img class="still" src="/images/still.png" alt="">
+  <canvas id="pet" role="img" data-label="her" aria-label={text.her}></canvas>
+  <div class="box front" id="box">
+    <svg viewBox="0 0 340 112" role="img" data-label="signLabel" aria-label={text.signLabel}>
+      <path class="flap" id="near"/>
+      <path class="card" d="M45 38 295 38 295 112 45 112Z"/>
+      <text x="170" y="86" text-anchor="middle" data-say="sign">{text.sign}</text>
+    </svg>
+  </div>
+</main>
+<footer>
+  <div class="get" role="group" data-label="download" aria-label={text.download}>
+    <div class="picker" id="picker">
+      <div class="menu" id="menu" role="menu" data-label="platform" aria-label={text.platform} hidden>
+        <button type="button" role="menuitemradio" aria-checked="false" data-key="mac" data-file={downloads.mac}>
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 13.1c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8s-1.8-.8-2.9-.8c-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.7-1-2.8-3.8ZM14.6 6.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.7 1.3-.6.7-1 1.7-.9 2.7 1 0 2-.5 2.7-1.2Z"/></svg>
+          <span><b>Mac</b><small data-say="macNeeds">{text.macNeeds}</small></span>
+          <em data-say="best" hidden>{text.best}</em>
+        </button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-key="windows" data-file={downloads.windows}>
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.1 10.7 4v7.4H3V5.1Zm0 7.5h7.7V20L3 18.9v-6.3Zm8.9-8.8L21 2.5v8.9h-9.1V3.8Zm0 8.8H21v8.9l-9.1-1.3v-7.6Z"/></svg>
+          <span><b>Windows</b><small data-say="windowsNeeds">{text.windowsNeeds}</small></span>
+          <em data-say="best" hidden>{text.best}</em>
+        </button>
+      </div>
+      <button type="button" class="chosen" id="chosen" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 13.1c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8s-1.8-.8-2.9-.8c-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.7-1-2.8-3.8ZM14.6 6.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.7 1.3-.6.7-1 1.7-.9 2.7 1 0 2-.5 2.7-1.2Z"/></svg>
+        <span><b>Mac</b><small data-say="macNeeds">{text.macNeeds}</small></span>
+        <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+    <a class="download" id="download" href={downloads.mac} data-say="download" download>{text.download}</a>
+    <a class="github" href={repository} target="_blank" rel="noopener noreferrer" title="GitHub">
+      <img src="/images/github.svg" alt="GitHub" width="22" height="22">
+    </a>
+  </div>
+  <p class="status" id="status" hidden></p>
+  <div class="help-links">
+    <button type="button" class="how" id="how" data-say="how">{text.how}</button>
+    <details class="pet-info">
+      <summary class="how" data-say="intro">{text.intro}</summary>
+      <div class="info">
+        <p data-say="about">{text.about}</p>
+        <p data-say="playTips">{text.playTips}</p>
+        <h2 data-say="platforms">{text.platforms}</h2>
+        <ul>
+          <li><a href={downloads.mac} download>Mac</a> · <span data-say="macNeeds">{text.macNeeds}</span></li>
+          <li><a href={downloads.windows} download>Windows</a> · <span data-say="windowsNeeds">{text.windowsNeeds}</span></li>
+        </ul>
+        <nav data-label="languages" aria-label={text.languages}>
+          <a href="ko/" lang="ko" hreflang="ko">한국어</a>
+          <a href="en/" lang="en" hreflang="en">English</a>
+          <a href="ja/" lang="ja" hreflang="ja">日本語</a>
+          <a href="zh/" lang="zh-Hans" hreflang="zh-Hans">简体中文</a>
+        </nav>
+      </div>
+    </details>
+  </div>
+  <div class="credits">
+    <p class="artist"><span data-say="artist">{text.artist}</span> <a href="https://x.com/vocaloid_x39">X</a> <a href="https://www.instagram.com/yomene_39/">Instagram</a></p>
+    <p><span data-say="fan">{text.fan}</span> Hatsune Miku © Crypton Future Media, INC. 2007 <a href="https://piapro.jp/license/pcl/summary">PCL</a></p>
+  </div>
+</footer>
+<dialog id="guide" aria-labelledby="first">
+  <div class="top">
+    <h2 id="first" data-say="how">{text.how}</h2>
+    <button type="button" class="close" id="close" data-label="close" aria-label={text.close}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18"/></svg></button>
+  </div>
+  <p class="signing-note" data-say="why">{text.why}</p>
+  <div class="tabs" id="tabs" role="group" data-label="platform" aria-label={text.platform}>
+    <button type="button" data-system="mac"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 13.1c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8s-1.8-.8-2.9-.8c-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.7-1-2.8-3.8ZM14.6 6.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.7 1.3-.6.7-1 1.7-.9 2.7 1 0 2-.5 2.7-1.2Z"/></svg>Mac</button>
+    <button type="button" data-system="windows"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.1 10.7 4v7.4H3V5.1Zm0 7.5h7.7V20L3 18.9v-6.3Zm8.9-8.8L21 2.5v8.9h-9.1V3.8Zm0 8.8H21v8.9l-9.1-1.3v-7.6Z"/></svg>Windows</button>
+  </div>
+  <div class="lesson">
+    <div>
+      <div class="film" id="film" role="img" data-label="film" aria-label={text.film}><div class="set" id="set"></div></div>
+      <button type="button" class="pause" id="pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span></span></button>
+    </div>
+    <ol class="steps" id="steps"></ol>
+  </div>
+</dialog>
+</body>
+</html>
