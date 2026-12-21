@@ -1,6 +1,8 @@
 # Desktop Migu
 
-작가 **요메네** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
+디자인 **요메네** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
+
+모델링 **BlueCu** · [X](https://x.com/B1ue_save)
 
 이 비공식 팬 프로젝트는 [피아프로 캐릭터 라이선스](https://piapro.jp/license/pcl/summary)에 따라 하츠네 미쿠를 표현했습니다.
 3D 모델을 이용할 때는 [크립톤의 캐릭터 이용 가이드라인](https://piapro.jp/license/character_guideline)을 따라 주세요.

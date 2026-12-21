@@ -63,7 +63,9 @@ npm --prefix web run dev
 
 ## 크레딧과 라이선스
 
-작가 **요메네** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
+디자인 **요메네** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
+
+모델링 **BlueCu** · [X](https://x.com/B1ue_save)
 
 Hatsune Miku © Crypton Future Media, INC. 2007 · [피아프로 캐릭터 라이선스](https://piapro.jp/license/pcl/summary)
 

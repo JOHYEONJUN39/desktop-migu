@@ -6,6 +6,11 @@ export const language = (code) => code === "zh" ? "zh-Hans" : code;
 export const pageUrl = (site, code) => new URL(code ? `/${code}/` : "/", site).href;
 
 export const repository = "https://github.com/mercen-lee/desktop-migu";
+export const profiles = {
+  designer: "https://x.com/vocaloid_x39",
+  modeler: "https://x.com/B1ue_save",
+};
+
 // GitHub resolves "latest" at click time. Keep these filenames in sync with the packagers.
 const latest = `${repository}/releases/latest/download/`;
 export const downloads = {

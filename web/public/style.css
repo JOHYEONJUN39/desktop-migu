@@ -110,7 +110,7 @@ main:has(+ footer details[open]) { min-height: clamp(300px, 44svh, 450px); }
 .no-js .get { grid-template-columns: auto; justify-content: center; }
 .no-js .picker, .no-js .download, .no-js #how { display: none; }
 .credits { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 28px; font-size: 13px; }
-.artist { font-size: 17px; }
+.artist { font-size: clamp(14px, 4.3vw, 17px); }
 .artist a { display: inline-block; padding: 8px 4px; margin-left: 4px; }
 
 dialog { width: min(1120px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); margin: auto; padding: 22px 26px 24px; overflow: auto; border: var(--line) solid var(--ink); border-radius: 16px; background: #fff; color: inherit; text-align: left; }

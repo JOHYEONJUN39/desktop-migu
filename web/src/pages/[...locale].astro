@@ -1,5 +1,5 @@
 ---
-import { downloads, language, locales, pageUrl, repository, words } from "../site.js";
+import { downloads, language, locales, pageUrl, profiles, repository, words } from "../site.js";
 
 export function getStaticPaths() {
   return [undefined, ...locales].map((locale) => ({ params: { locale } }));
@@ -144,7 +144,8 @@ const json = (data) => JSON.stringify(data).replaceAll("<", "\\u003c");
     </details>
   </div>
   <div class="credits">
-    <p class="artist"><span data-say="artist">{text.artist}</span> <a href="https://x.com/vocaloid_x39">X</a> <a href="https://www.instagram.com/yomene_39/">Instagram</a></p>
+    <p class="artist"><span data-say="design">{text.design}</span> <a href={profiles.designer} data-say="designer" title="X">{text.designer}</a></p>
+    <p class="artist"><span data-say="modeling">{text.modeling}</span> <a href={profiles.modeler} data-say="modeler" title="X">{text.modeler}</a></p>
     <p><span data-say="fan">{text.fan}</span> Hatsune Miku © Crypton Future Media, INC. 2007 <a href="https://piapro.jp/license/pcl/summary">PCL</a></p>
   </div>
 </footer>
