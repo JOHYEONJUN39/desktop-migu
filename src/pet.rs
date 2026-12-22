@@ -107,6 +107,29 @@ impl Pet {
         d.shift = shift;
         changed
     }
+    /// Slide the current drawing along with the window she sits on. The next
+    /// drawing starts from the brain, which has already moved.
+    pub fn ride(&mut self, by: Vec2) {
+        self.drawing.shift += by;
+    }
+    /// Keep the held point of the current drawing under the hand. The pose
+    /// itself still changes only on the drawing clock.
+    pub fn stick(&mut self, r: &Rig) -> Vec2 {
+        let b = &self.brain;
+        let at = |d: &Drawing| {
+            let anchor = match b.act {
+                Hold => b.hold.map(|hit| hit.position(r, &d.points).truncate()),
+                Hang => d.pin,
+                _ => None,
+            };
+            anchor.map(|p| d.screen_point(p))
+        };
+        let (Some(live), Some(shown)) = (at(&self.live), at(&self.drawing)) else {
+            return Vec2::ZERO;
+        };
+        self.drawing.shift += live - shown;
+        live - shown
+    }
     pub fn button(&mut self, r: &Rig, down: bool, t: f32) {
         if down {
             let hit = self.brain.pointer.and_then(|q| self.drawing.pick(r, q));

@@ -169,6 +169,15 @@ impl Pane {
             config.format = format;
         }
         config.present_mode = wgpu::PresentMode::Fifo;
+        // The overlay only draws when something changed. Waiting in line for
+        // the screen would leave her a frame further behind a moving window.
+        if target.is_layer()
+            && capabilities
+                .present_modes
+                .contains(&wgpu::PresentMode::Mailbox)
+        {
+            config.present_mode = wgpu::PresentMode::Mailbox;
+        }
         config.desired_maximum_frame_latency = 1;
         surface.configure(device, &config);
         Ok(Self {
@@ -247,6 +256,8 @@ struct Stage {
     tutorial: Option<Tutorial>,
     output: Option<audio::Output>,
     retry_audio: Instant,
+    // She last moved with a window or the hand between two drawings.
+    slid: Option<Instant>,
     // Fields drop in order. The graphics driver still talks to the overlay's
     // Wayland connection while it shuts down, so that has to go last.
     #[cfg(target_os = "linux")]
@@ -349,6 +360,7 @@ impl Stage {
             tutorial,
             output: None,
             retry_audio: start,
+            slid: None,
             #[cfg(target_os = "linux")]
             _layer: layer,
         })
@@ -639,15 +651,24 @@ impl Stage {
         }
         self.pet.button(&self.rig, pressed, t);
     }
-    fn update_windows(&mut self, now: Instant) -> Result<()> {
+    /// How far the window under her has moved her.
+    fn update_windows(&mut self, now: Instant) -> Result<Vec2> {
+        let mut moved = Vec2::ZERO;
         let Some(desktop) = &mut self.desktop else {
-            return Ok(());
+            return Ok(moved);
         };
         desktop.refresh(self.pane.winit_window().map(|w| w.as_ref()), now);
         let fullscreen = desktop.fullscreen;
         if desktop.scan(now, self.pet.brain.tracking_window()) {
             if !desktop.fullscreen {
+                let before = self.pet.brain.seat();
                 desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+                if let (Some((old, from)), Some((new, to))) = (before, self.pet.brain.seat())
+                    && old == new
+                {
+                    moved = to - from;
+                    self.pet.ride(moved);
+                }
             }
             if fullscreen != desktop.fullscreen {
                 (desktop.pressed, desktop.carried) = (false, false);
@@ -660,14 +681,15 @@ impl Stage {
                 self.pane.request_redraw();
             }
         }
-        Ok(())
+        Ok(moved)
     }
 
-    // The rig can wake at 120 Hz. Only a new exposure invalidates the
-    // window. An OS repaint always reuses the same drawing.
+    // The rig can wake at 120 Hz. Only a new exposure or a slide along with
+    // a window or the hand invalidates the window. An OS repaint always
+    // reuses the same drawing.
     fn update(&mut self, now: Instant) -> Result<()> {
         self.pump_platform(now)?;
-        self.update_windows(now)?;
+        let mut slide = self.update_windows(now)?;
         if self.fullscreen() {
             if self.pane.is_layer() {
                 self.draw()?;
@@ -692,13 +714,25 @@ impl Stage {
         }
         self.sync_audio();
         self.poll_desktop()?;
+        slide += self.pet.stick(&self.rig);
+        // Smaller steps than a quarter of a pixel cannot be seen.
+        let slid = slide.length() * self.view.scale > 0.25;
+        if slid {
+            self.slid = Some(now);
+        }
+        // Stay close behind a moving window, and rest when it does.
+        let chasing = self
+            .slid
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
         let interval = if self.desktop.is_some() || self.tutorial.is_some() {
-            self.pet.until_next().min(1. / 60.)
+            self.pet
+                .until_next()
+                .min(if chasing { 1. / 120. } else { 1. / 60. })
         } else {
             self.pet.until_next()
         };
         self.next = now + Duration::from_secs_f32(interval);
-        if first || previous != self.pet.frame || self.leaving.is_some() {
+        if first || slid || previous != self.pet.frame || self.leaving.is_some() {
             if self.pane.is_layer() {
                 self.draw()?;
             } else {

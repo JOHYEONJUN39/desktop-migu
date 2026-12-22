@@ -649,6 +649,10 @@ impl Layer {
         }
     }
 
+    pub fn reports_windows(&self) -> bool {
+        matches!(self.compositor_ipc, Compositor::Kwin(_))
+    }
+
     pub fn has_global_cursor(&self) -> bool {
         self.compositor_ipc.supplies_cursor() && self.global_cursor.is_some()
     }
