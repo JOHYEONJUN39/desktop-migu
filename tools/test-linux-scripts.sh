@@ -33,6 +33,9 @@ tools/package-linux.sh
 tar -tzf "$project/dist/Desktop-Migu-Linux-x64.tar.gz" > "$temp/archive-files"
 grep -Fx 'Desktop-Migu-Linux-x64/migu' "$temp/archive-files" >/dev/null
 grep -Fx 'Desktop-Migu-Linux-x64/70-migu-mouse.rules' "$temp/archive-files" >/dev/null
+grep -Fx 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"' "$project/packaging/linux/70-migu-mouse.rules" >/dev/null
+grep -Fx 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_POINTINGSTICK}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"' "$project/packaging/linux/70-migu-mouse.rules" >/dev/null
+grep -Fx 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"' "$project/packaging/linux/70-migu-mouse.rules" >/dev/null
 if grep -Fqx 'Desktop-Migu-Linux-x64/stale.txt' "$temp/archive-files"; then
   echo 'stale file entered Linux archive' >&2
   exit 1
@@ -62,6 +65,13 @@ tar -C "$temp/unpacked" -xzf "$project/dist/Desktop-Migu-Linux-x64.tar.gz"
 grep -Fx "$expected_exec" "$desktop" >/dev/null
 grep -Fx "$expected_try_exec" "$desktop" >/dev/null
 cmp "$desktop" "$config/autostart/net.mercen.migu.desktop"
+
+tools/install-linux.sh --help > "$temp/install-help"
+grep -F -- '--remove-input-access removes Migu' "$temp/install-help" >/dev/null
+if tools/install-linux.sh --skip-build --input-access --remove-input-access 2>/dev/null; then
+  echo 'conflicting input access options unexpectedly succeeded' >&2
+  exit 1
+fi
 
 newline='
 '

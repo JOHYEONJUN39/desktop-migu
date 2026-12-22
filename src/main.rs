@@ -239,7 +239,6 @@ struct Stage {
     touch: touch::TouchInput,
     // When the mouse was last heard of.
     seen: f32,
-    cursor_probed: bool,
     start: Instant,
     last: Instant,
     next: Instant,
@@ -342,7 +341,6 @@ impl Stage {
             pet,
             touch: Default::default(),
             seen: 0.,
-            cursor_probed: false,
             start,
             last: start,
             next: start,
@@ -478,7 +476,7 @@ impl Stage {
             (desktop.pressed, desktop.carried) = (false, false);
         }
         if let Some(pos) = hand {
-            self.move_pointer(pos, t, true);
+            self.move_pointer(pos, t);
         }
         if !held {
             self.pet.button(&self.rig, false, t);
@@ -497,10 +495,9 @@ impl Stage {
             ));
         }
     }
-    fn move_pointer(&mut self, pos: Vec2, t: f32, exact: bool) {
+    fn move_pointer(&mut self, pos: Vec2, t: f32) {
         let gap = t - std::mem::replace(&mut self.seen, t);
-        if exact
-            && gap > 0.025
+        if gap > 0.025
             && let Some(window) = self.pane.winit_window()
         {
             for (pos, age) in desktop::between(window, pos, gap) {
@@ -510,11 +507,7 @@ impl Stage {
         }
         let q = self.view.world(pos);
         if self.pet.brain.pointer != Some(q) {
-            if exact {
-                self.pet.moved(&self.rig, q, t);
-            } else {
-                self.pet.moved_remote(&self.rig, q, t);
-            }
+            self.pet.moved(&self.rig, q, t);
         }
     }
     // Systems may report the mouse only to the focused window. The tutorial
@@ -539,7 +532,7 @@ impl Stage {
         let [w, h] = self.pane.size();
         match desktop.cursor_in(window) {
             Some(pos) if pos.cmpge(Vec2::ZERO).all() && pos.x < w as f32 && pos.y < h as f32 => {
-                self.move_pointer(pos, t, true);
+                self.move_pointer(pos, t);
             }
             _ if self.pet.brain.pointer.is_some() => self.touch.cancel(&mut self.pet, t),
             _ => {}
@@ -556,7 +549,6 @@ impl Stage {
         let t = self.start.elapsed().as_secs_f32();
         let tracking = self.touch.accepts_mouse(t) && !desktop.pressed;
         let cursor = tracking.then(|| desktop.cursor()).flatten();
-        let exact = desktop.cursor_exact();
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
         // Only layer-shell needs an input region. When we have a global
@@ -575,25 +567,14 @@ impl Stage {
         }
         desktop.route(self.pane.winit_window().map(|w| w.as_ref()), hit)?;
         if let Some(pos) = cursor {
-            self.move_pointer(pos, t, exact);
+            self.move_pointer(pos, t);
+        } else if let Some((target, delta)) = desktop.remote_motion() {
+            if delta != Vec2::ZERO {
+                self.pet
+                    .moved_remote(&self.rig, self.view.world(target), delta, t);
+            }
         } else if self.pet.brain.pointer.is_some() {
             self.touch.cancel(&mut self.pet, t);
-        }
-        // niri has no global cursor IPC. Probe the real cursor when a shake
-        // summons her, and again before she stops or jumps to catch it.
-        let probe_act = matches!(
-            self.pet.brain.act,
-            brain::Action::Notice | brain::Action::Tiptoe | brain::Action::Leap
-        );
-        if probe_act {
-            if self.pet.brain.chase_active && !self.cursor_probed && cursor.is_some() && !exact {
-                self.cursor_probed = true;
-                if let Some(desktop) = &mut self.desktop {
-                    desktop.probe_cursor();
-                }
-            }
-        } else {
-            self.cursor_probed = false;
         }
         Ok(())
     }
@@ -627,7 +608,7 @@ impl Stage {
                     if self.desktop.as_ref().is_some_and(|d| d.carried) {
                         continue;
                     }
-                    self.move_pointer(pos, t, true);
+                    self.move_pointer(pos, t);
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
@@ -656,7 +637,7 @@ impl Stage {
             return;
         }
         if pressed && let Some(pos) = self.desktop.as_ref().and_then(Desktop::cursor) {
-            self.move_pointer(pos, t, true);
+            self.move_pointer(pos, t);
         }
         if let Some(desktop) = &mut self.desktop {
             desktop.pressed = pressed;
@@ -880,7 +861,7 @@ impl Stage {
                 );
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.move_pointer(Vec2::new(position.x as f32, position.y as f32), now, true);
+                self.move_pointer(Vec2::new(position.x as f32, position.y as f32), now);
             }
             WindowEvent::MouseInput {
                 state,

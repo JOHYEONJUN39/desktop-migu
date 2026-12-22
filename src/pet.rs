@@ -88,10 +88,10 @@ impl Pet {
     }
     /// Same, for pointer motion extrapolated from a global device rather
     /// than delivered over a surface.
-    pub fn moved_remote(&mut self, r: &Rig, q: Vec2, t: f32) -> bool {
+    pub fn moved_remote(&mut self, r: &Rig, q: Vec2, delta: Vec2, t: f32) -> bool {
         let b = &mut self.brain;
         let d = &mut self.live;
-        self.pointer.moved_remote(q, t, b);
+        self.pointer.moved_remote(q, delta, t, b);
         if self
             .tails
             .drag(r, d, b, &self.live_capsules, &mut self.contacts)

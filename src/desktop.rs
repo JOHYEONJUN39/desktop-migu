@@ -222,17 +222,6 @@ impl Desktop {
         platform::has_global_cursor(&self.state)
     }
 
-    /// Whether the reported cursor is a real position rather than an
-    /// extrapolation from a global pointer device.
-    pub fn cursor_exact(&self) -> bool {
-        platform::cursor_exact(&self.state)
-    }
-
-    /// Ask the platform for one exact cursor sample when a gesture needs it.
-    pub fn probe_cursor(&mut self) {
-        platform::probe_cursor(&mut self.state);
-    }
-
     /// Where the hand carrying her is, and whether it still holds on.
     pub fn hand(&self) -> (Option<Vec2>, bool) {
         (
@@ -331,6 +320,16 @@ impl Desktop {
         Ok(())
     }
 
+    /// An approximate chase target and an independent, unclipped device delta.
+    /// Keep both out of picking, handover, and native pointer routing.
+    pub fn remote_motion(&self) -> Option<(Vec2, Vec2)> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().remote_motion();
+        }
+        None
+    }
+
     /// Restrict pointer input to the pet's current bounding box. Platforms
     /// with native per-window hit testing ignore this.
     pub fn set_pointer_region(&mut self, rects: Option<&[(f32, f32, f32, f32)]>) {
@@ -424,10 +423,6 @@ mod platform {
     pub(super) fn has_global_cursor(_: &State) -> bool {
         false
     }
-    pub(super) fn cursor_exact(_: &State) -> bool {
-        true
-    }
-    pub(super) fn probe_cursor(_: &mut State) {}
     pub(super) fn uses_window(_: &State) -> bool {
         true
     }
