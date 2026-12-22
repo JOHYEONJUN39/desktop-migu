@@ -1,12 +1,72 @@
-use super::{WindowRect, WorkArea};
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
+    event_loop::ActiveEventLoop,
     monitor::MonitorHandle,
     platform::windows::{MonitorHandleExtWindows, WindowAttributesExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{Window, WindowAttributes},
 };
+
+pub(super) struct State;
+
+pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
+    let monitor = el.primary_monitor()?;
+    let area = work_area(&monitor)?;
+    let dpi = monitor.scale_factor();
+    Some((State, area, dpi))
+}
+
+pub(super) fn poll(_: &mut State) -> Vec<Event> {
+    Vec::new()
+}
+
+pub(super) fn current(_: &State) -> Option<(PhysicalSize<u32>, f64)> {
+    None
+}
+
+pub(super) fn set_pointer_region(_: &mut State, _: Option<&[(f32, f32, f32, f32)]>) {}
+
+pub(super) fn locate(
+    _: &mut State,
+    area: &WorkArea,
+    window: &Window,
+    p: Vec2,
+    dpi: f64,
+) -> Option<Vec2> {
+    if (window.scale_factor() - dpi).abs() > 0.001 {
+        return cursor(&State, area);
+    }
+    let corner = window.inner_position().ok()?;
+    let origin = area.origin;
+    Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+}
+
+pub(super) fn cursor_in(_: &State, area: &WorkArea, window: &Window) -> Option<Vec2> {
+    let cursor = cursor(&State, area)?;
+    let corner = window.inner_position().ok()?;
+    let origin = area.origin;
+    Some(cursor - Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+}
+
+pub(super) fn watches_lesson(_: &State) -> bool {
+    true
+}
+
+pub(super) fn has_global_cursor(_: &State) -> bool {
+    true
+}
+
+pub(super) fn uses_window(_: &State) -> bool {
+    true
+}
+
+pub(super) fn begin_handover(_: &State) {}
+
+pub(super) fn end_handover(_: &State) {}
+
+pub(super) fn set_cursor_override(_: &State, _: Vec2) {}
 
 #[repr(C)]
 struct Point {
@@ -145,7 +205,7 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     })
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     let mut point = Point { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(Vec2::new(
         (point.x - area.origin.x) as f32,
@@ -306,7 +366,7 @@ unsafe extern "system" fn enumerate_window(window: Hwnd, data: isize) -> i32 {
 
 /// Enumerate visible top-level windows on this monitor in front-to-back order.
 /// Coordinates are physical pixels in the transparent overlay's space.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+pub(super) fn windows(_: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
     let center = Point {
         x: area.origin.x + i32::try_from(area.size.width / 2).ok()?,
         y: area.origin.y + i32::try_from(area.size.height / 2).ok()?,
@@ -330,7 +390,7 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+pub(super) fn button(_: &State) -> bool {
     // The key state is physical, so follow a left-handed mouse setting.
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
         VK_RBUTTON

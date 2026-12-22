@@ -25,7 +25,44 @@ cargo run --release --locked
 | --- | --- |
 | macOS | 배포 스크립트는 현재 Mac의 아키텍처로 빌드합니다. 웹사이트에서 제공하는 빌드는 Apple Silicon용입니다. |
 | Windows | 데스크톱 모드에는 DirectX 12가 필요합니다. |
-| Linux | 빌드에 ALSA와 X11 개발 라이브러리가 필요합니다. 데스크톱 모드는 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. Wayland에서는 창 모드로 열립니다. |
+| Linux | ALSA와 Wayland/X11 개발 라이브러리가 필요합니다. 아래 Fedora 설치 안내를 참고하세요. |
+
+### Linux(Fedora)에서 실행하기
+
+Fedora에서는 Rust 1.85 이상(예: [rustup](https://rustup.rs/))과 다음 패키지를 먼저 설치하세요.
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel wayland-devel \
+  libxkbcommon-devel libX11-devel
+sudo dnf install mesa-vulkan-drivers vulkan-loader pipewire-alsa
+```
+
+그다음 저장소 루트에서 빌드하고 현재 사용자 계정에 설치합니다.
+
+```sh
+cargo build --release --locked
+tools/install-linux.sh --skip-build
+```
+
+릴리스 압축 파일로 설치할 때는 실행 라이브러리를 먼저 설치하세요.
+
+```sh
+sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
+  libxkbcommon libX11 alsa-lib mesa-vulkan-drivers vulkan-loader pipewire-alsa
+```
+
+`tools/install-linux.sh`는 실행 파일을 `~/.local/bin/migu`에, `.desktop` 파일과 아이콘을 `~/.local/share`에 설치합니다. 로그인할 때 자동으로 실행하려면 `--autostart`를 붙이세요. niri를 단독으로 실행한다면 `~/.config/niri/config.kdl`에 `spawn-at-startup "migu"`를, Hyprland에서는 `hyprland.conf`에 `exec-once = migu`를 추가해도 됩니다. 릴리스용 압축 파일은 `tools/package-linux.sh`로 만들 수 있으며, 압축을 푼 뒤 `./install.sh`를 실행해도 됩니다.
+
+Linux 데스크톱 모드는 컴포지터마다 지원 범위가 다릅니다.
+
+| 세션 | 데스크톱 모드 |
+| --- | --- |
+| niri | wlr-layer-shell 오버레이로 동작합니다. 창 위치와 여닫힘은 niri IPC로 읽습니다. niri는 전역 커서 위치를 제공하지 않으므로, 밐빵이 위에 있을 때만 커서를 따라가며 커서 흔들기로 부르기는 밐빵이 위에서 동작합니다. |
+| Hyprland | wlr-layer-shell 오버레이와 Hyprland IPC로 창 위치, 전역 커서 위치, 전체 화면을 읽습니다. 데스크톱 모드 전체 기능이 동작합니다. |
+| X11 | 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. |
+| 기타 Wayland | wlr-layer-shell을 지원하면 오버레이로 동작합니다. 창 위치와 전역 커서를 읽지 못하면 바닥에서만 놀고, 지원하지 않으면 창 모드로 열립니다. |
+
+트레이 아이콘은 StatusNotifierItem(D-Bus)을 지원하는 패널이나 셸(예: Noctalia, Waybar)에 표시됩니다. 트레이가 없어도 프로그램은 계속 동작합니다.
 
 창 안에서만 놀려면 명령 끝에 `-- --windowed`를, 튜토리얼을 다시 보려면 `-- --tutorial`을 붙이세요. 테스트는 `cargo test --release --locked`로 실행합니다.
 
@@ -44,7 +81,7 @@ npm --prefix web run dev
 
 ### 릴리스와 배포
 
-- `v1.2.3` 형식의 태그를 푸시하면 [릴리스 워크플로](.github/workflows/release.yml)가 태그의 버전으로 macOS arm64와 Windows x64 앱을 빌드해 GitHub Releases에 올립니다. GitHub에서 직접 정식 릴리스를 게시한 경우에는 누락된 ZIP만 추가합니다.
+- `v1.2.3` 형식의 태그를 푸시하면 [릴리스 워크플로](.github/workflows/release.yml)가 태그의 버전으로 macOS arm64, Windows x64, Linux x64 앱을 빌드해 GitHub Releases에 올립니다. GitHub에서 직접 정식 릴리스를 게시한 경우에는 누락된 압축 파일만 추가합니다.
 - 홈페이지는 GitHub에서 최신으로 지정한 릴리스의 ZIP을 내려받습니다. [다운로드 주소](web/src/site.js)에 쓰는 파일명은 각 버전에서 동일하게 유지하세요.
 - [웹 배포 워크플로](.github/workflows/web.yml)는 `main`에 웹사이트나 데모 관련 변경이 올라오거나 릴리스가 완료되면 실행됩니다. 최신 정식 릴리스에 macOS와 Windows ZIP이 모두 준비된 경우에만 최신 `main`을 Vercel에 배포합니다.
 

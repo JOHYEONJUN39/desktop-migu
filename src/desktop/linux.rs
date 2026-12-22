@@ -1,7 +1,10 @@
-//! X11 window ledges, kept deliberately separate from the Wayland backend.
-//! Wayland does not permit clients to enumerate arbitrary application windows.
-use super::{WindowRect, WorkArea};
+//! Linux desktop backends: X11 window ledges and the Wayland layer-shell
+//! overlay. The two are kept separate because Wayland does not let clients
+//! enumerate arbitrary application windows or position an ordinary window.
+use super::wayland;
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
+use std::rc::Rc;
 use std::{
     cell::RefCell,
     ffi::{CString, c_char, c_int, c_long, c_uchar, c_uint, c_ulong},
@@ -9,8 +12,9 @@ use std::{
 };
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
+    event_loop::ActiveEventLoop,
     monitor::MonitorHandle,
-    window::WindowAttributes,
+    window::{Window, WindowAttributes},
 };
 
 type Xid = c_ulong;
@@ -244,7 +248,7 @@ impl Drop for Connection {
     }
 }
 
-pub(super) fn available() -> bool {
+fn x11_available() -> bool {
     with_connection(|connection| {
         let atom = connection.atom(&format!("_NET_WM_CM_S{}", connection.screen()));
         atom != 0 && unsafe { XGetSelectionOwner(connection.0, atom) } != 0
@@ -252,7 +256,7 @@ pub(super) fn available() -> bool {
     .unwrap_or(false)
 }
 
-pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     let monitor_origin = monitor.position();
     let monitor_size = monitor.size();
     let fallback = WorkArea {
@@ -313,7 +317,7 @@ fn pointer() -> Option<(c_int, c_int, c_uint)> {
     .flatten()
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+fn x11_cursor(area: &WorkArea) -> Option<Vec2> {
     let (x, y, _) = pointer()?;
     Some(Vec2::new(
         (x - area.origin.x) as f32,
@@ -322,17 +326,17 @@ pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+fn x11_button() -> bool {
     pointer().is_some_and(|(_, _, mask)| mask & BUTTON1_MASK != 0)
 }
 
-pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+fn x11_attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
 /// Return mapped EWMH clients from front to back. Panels and dialogs remain in
 /// the list to mask hidden ledges, while only normal application windows host one.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
     with_connection(|connection| {
         let clients = connection.cardinals(
             connection.root(),
@@ -394,4 +398,170 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
         }
         out
     })
+}
+
+/// The active Linux desktop backend.
+pub(super) enum State {
+    X11,
+    Wayland(Rc<RefCell<wayland::Layer>>),
+}
+
+/// Desktop mode is attempted on any native Wayland session (the layer shell
+/// or compositor connection decides whether it can start) and on X11 sessions
+/// with a compositing manager.
+pub(super) fn available() -> bool {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
+    {
+        return true;
+    }
+    x11_available()
+}
+
+pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
+    {
+        let layer = match wayland::Layer::new() {
+            Ok(layer) => layer,
+            Err(error) => {
+                eprintln!("Wayland desktop unavailable: {error}");
+                return None;
+            }
+        };
+        let (width, height) = layer.physical_size();
+        let dpi = layer.dpi();
+        let area = WorkArea {
+            origin: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(width, height),
+        };
+        return Some((State::Wayland(Rc::new(RefCell::new(layer))), area, dpi));
+    }
+    let monitor = el.primary_monitor()?;
+    let area = x11_work_area(&monitor)?;
+    let dpi = monitor.scale_factor();
+    Some((State::X11, area, dpi))
+}
+
+pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+    x11_work_area(monitor)
+}
+
+pub(super) fn cursor(state: &State, area: &WorkArea) -> Option<Vec2> {
+    match state {
+        State::X11 => x11_cursor(area),
+        State::Wayland(layer) => layer.borrow().cursor(),
+    }
+}
+
+pub(super) fn button(state: &State) -> bool {
+    match state {
+        State::X11 => x11_button(),
+        State::Wayland(layer) => layer.borrow().button(),
+    }
+}
+
+pub(super) fn windows(state: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
+    match state {
+        State::X11 => x11_windows(area),
+        State::Wayland(layer) => layer.borrow_mut().windows(),
+    }
+}
+
+pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+    x11_attributes(attributes)
+}
+
+pub(super) fn poll(state: &mut State) -> Vec<Event> {
+    match state {
+        State::X11 => Vec::new(),
+        State::Wayland(layer) => layer.borrow_mut().poll(),
+    }
+}
+
+pub(super) fn current(state: &State) -> Option<(PhysicalSize<u32>, f64)> {
+    match state {
+        State::X11 => None,
+        State::Wayland(layer) => {
+            let layer = layer.borrow();
+            let (width, height) = layer.physical_size();
+            Some((PhysicalSize::new(width, height), layer.dpi()))
+        }
+    }
+}
+
+pub(super) fn set_pointer_region(state: &mut State, rects: Option<&[(f32, f32, f32, f32)]>) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().set_pointer_region(rects);
+    }
+}
+
+pub(super) fn locate(
+    state: &mut State,
+    area: &WorkArea,
+    window: &Window,
+    p: Vec2,
+    dpi: f64,
+) -> Option<Vec2> {
+    match state {
+        State::X11 => {
+            if (window.scale_factor() - dpi).abs() > 0.001 {
+                return x11_cursor(area);
+            }
+            let corner = window.inner_position().ok()?;
+            let origin = area.origin;
+            Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+        }
+        State::Wayland(layer) => layer.borrow_mut().locate_window_point(p, dpi),
+    }
+}
+
+pub(super) fn cursor_in(state: &State, area: &WorkArea, window: &Window) -> Option<Vec2> {
+    match state {
+        State::X11 => {
+            let cursor = x11_cursor(area)?;
+            let corner = window.inner_position().ok()?;
+            let origin = area.origin;
+            Some(cursor - Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+        }
+        State::Wayland(_) => None,
+    }
+}
+
+pub(super) fn watches_lesson(state: &State) -> bool {
+    matches!(state, State::X11)
+}
+
+pub(super) fn uses_window(state: &State) -> bool {
+    matches!(state, State::X11)
+}
+
+pub(super) fn layer(state: &State) -> Option<Rc<RefCell<wayland::Layer>>> {
+    match state {
+        State::X11 => None,
+        State::Wayland(layer) => Some(Rc::clone(layer)),
+    }
+}
+
+pub(super) fn begin_handover(state: &mut State) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().begin_handover();
+    }
+}
+
+pub(super) fn end_handover(state: &mut State) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().end_handover();
+    }
+}
+
+pub(super) fn set_cursor_override(state: &mut State, pos: Vec2) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().set_cursor_override(Some(pos));
+    }
+}
+
+pub(super) fn has_global_cursor(state: &State) -> bool {
+    match state {
+        State::X11 => true,
+        State::Wayland(layer) => layer.borrow().has_global_cursor(),
+    }
 }
