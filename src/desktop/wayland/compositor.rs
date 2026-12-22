@@ -141,10 +141,10 @@ impl Compositor {
         )
     }
 
-    /// Whether the overlay can leave the panels uncovered, because the
-    /// compositor tells where it ends up.
+    /// KWin reports the work area and the generic layer uses only local
+    /// coordinates. Hyprland and niri need the full output for their IPC coordinates.
     pub fn respects_panels(&self) -> bool {
-        matches!(self, Self::Kwin(_))
+        matches!(self, Self::Kwin(_) | Self::Other)
     }
 
     /// The output that should host the pet when the session starts.
@@ -649,6 +649,14 @@ pub fn physical_windows(snapshot: &Snapshot, origin: Vec2, dpi: f64) -> Vec<Wind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_local_overlay_leaves_panels_uncovered() {
+        let compositor = Compositor::Other;
+        assert!(!compositor.supports_surfaces());
+        assert!(!compositor.supplies_cursor());
+        assert!(compositor.respects_panels());
+    }
 
     #[test]
     fn hyprland_windows_keep_only_the_active_workspace_and_own_window() {
