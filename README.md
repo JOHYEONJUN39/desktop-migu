@@ -29,7 +29,7 @@ cargo run --release --locked
 
 ### Linux(Fedora)에서 실행하기
 
-Fedora에서는 Rust 1.85 이상(예: [rustup](https://rustup.rs/))과 다음 패키지를 먼저 설치하세요.
+Fedora에서는 Rust 1.90 이상(예: [rustup](https://rustup.rs/))과 다음 패키지를 먼저 설치하세요.
 
 ```sh
 sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel wayland-devel \
