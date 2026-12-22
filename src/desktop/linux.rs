@@ -12,7 +12,6 @@ use std::{
 };
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
-    event_loop::ActiveEventLoop,
     monitor::MonitorHandle,
     window::{Window, WindowAttributes},
 };
@@ -320,6 +319,9 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     let fallback = WorkArea {
         origin: monitor_origin,
         size: monitor_size,
+        scale: monitor.scale_factor(),
+        screen_origin: monitor_origin,
+        screen_size: monitor_size,
     };
     (monitor_size.width > 0 && monitor_size.height > 0).then(|| {
         with_connection(|connection| {
@@ -344,6 +346,7 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 (Some(width), Some(height)) if width > 0 && height > 0 => WorkArea {
                     origin: PhysicalPosition::new(left, top),
                     size: PhysicalSize::new(width, height),
+                    ..fallback
                 },
                 _ => fallback,
             }
@@ -434,13 +437,7 @@ fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
             else {
                 continue;
             };
-            if right <= 0.
-                || bottom <= 0.
-                || left >= area.size.width as f32
-                || top >= area.size.height as f32
-            {
-                continue;
-            }
+            // Keep off-screen frames so a supporting window can cross displays.
             let fullscreen = connection.state_has(window, states, fullscreen_state);
             let types = connection.cardinals(window, window_type);
             let platform = fullscreen || types.is_empty() || types.contains(&normal);
@@ -508,7 +505,7 @@ fn open_layer() -> anyhow::Result<wayland::Layer> {
     }
 }
 
-pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
+pub(super) fn start() -> Option<State> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
     {
         let layer = match open_layer() {
@@ -518,18 +515,9 @@ pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
                 return None;
             }
         };
-        let (width, height) = layer.physical_size();
-        let dpi = layer.dpi();
-        let area = WorkArea {
-            origin: PhysicalPosition::new(0, 0),
-            size: PhysicalSize::new(width, height),
-        };
-        return Some((State::Wayland(Rc::new(RefCell::new(layer))), area, dpi));
+        return Some(State::Wayland(Rc::new(RefCell::new(layer))));
     }
-    let monitor = el.primary_monitor()?;
-    let area = x11_work_area(&monitor)?;
-    let dpi = monitor.scale_factor();
-    Some((State::X11, area, dpi))
+    Some(State::X11)
 }
 
 pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
@@ -582,40 +570,6 @@ pub(super) fn current(state: &State) -> Option<(PhysicalSize<u32>, f64)> {
 pub(super) fn set_pointer_region(state: &mut State, rects: Option<&[(f32, f32, f32, f32)]>) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().set_pointer_region(rects);
-    }
-}
-
-pub(super) fn locate(
-    state: &mut State,
-    area: &WorkArea,
-    window: &Window,
-    p: Vec2,
-    dpi: f64,
-) -> Option<Vec2> {
-    match state {
-        State::X11 => {
-            if (window.scale_factor() - dpi).abs() > 0.001 {
-                return x11_cursor(area);
-            }
-            let corner = window.inner_position().ok()?;
-            let origin = area.origin;
-            Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
-        }
-        State::Wayland(layer) => layer
-            .borrow_mut()
-            .locate_window_point(p, window.scale_factor()),
-    }
-}
-
-pub(super) fn cursor_in(state: &State, area: &WorkArea, window: &Window) -> Option<Vec2> {
-    match state {
-        State::X11 => {
-            let cursor = x11_cursor(area)?;
-            let corner = window.inner_position().ok()?;
-            let origin = area.origin;
-            Some(cursor - Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
-        }
-        State::Wayland(_) => None,
     }
 }
 

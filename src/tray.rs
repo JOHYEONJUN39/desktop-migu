@@ -1,14 +1,26 @@
 //! The menu bar or notification area. It is the one control that stays
 //! within reach once she has no window and no Dock or taskbar icon.
-use crate::strings::{Language, PRODUCT};
+use crate::{
+    settings::{SIZES, Settings},
+    strings::{Language, PRODUCT},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     ToggleSound,
+    SetSize(u16),
+    ToggleStartup,
     Quit,
 }
 
 pub type Proxy = winit::event_loop::EventLoopProxy<Command>;
+
+fn size_options(language: Language, current: u16) -> impl Iterator<Item = (u16, String, bool)> {
+    SIZES
+        .into_iter()
+        .zip(language.strings().sizes)
+        .map(move |(percent, name)| (percent, format!("{name} ({percent}%)"), percent == current))
+}
 
 fn open_website() {
     use std::process::Command;
@@ -89,27 +101,58 @@ mod native {
     use std::sync::Arc;
     use tray_icon::{
         Icon, TrayIcon, TrayIconBuilder,
-        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
     };
 
     pub struct Tray {
         _icon: TrayIcon,
         sound: CheckMenuItem,
+        sizes: Vec<(u16, CheckMenuItem)>,
+        startup: CheckMenuItem,
     }
 
     impl Tray {
-        pub fn new(language: Language, sound: bool, proxy: Proxy) -> Result<Self> {
+        pub fn new(
+            language: Language,
+            settings: Settings,
+            start_on_login: bool,
+            proxy: Proxy,
+        ) -> Result<Self> {
             let text = language.strings();
-            let sound = CheckMenuItem::new(text.sound, true, sound, None);
+            let sound = CheckMenuItem::new(text.sound, true, settings.sound, None);
+            let startup = CheckMenuItem::new(text.start_on_login, true, start_on_login, None);
+            let size = Submenu::new(text.size, true);
+            let mut sizes = Vec::new();
+            for (percent, label, checked) in size_options(language, settings.size_percent) {
+                let item = CheckMenuItem::new(label, true, checked, None);
+                size.append(&item)?;
+                sizes.push((percent, item));
+            }
+            let preferences = Submenu::new(text.settings, true);
+            preferences.append_items(&[&size, &sound, &startup])?;
             let website = MenuItem::new(text.website, true, None);
             let quit = MenuItem::new(text.quit, true, None);
             let menu = Menu::new();
-            menu.append_items(&[&sound, &website, &PredefinedMenuItem::separator(), &quit])?;
+            menu.append_items(&[
+                &preferences,
+                &website,
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])?;
+            let size_ids: Vec<_> = sizes
+                .iter()
+                .map(|(percent, item)| (item.id().clone(), *percent))
+                .collect();
+            let login = startup.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let command = if event.id == toggle {
                     Command::ToggleSound
+                } else if event.id == login {
+                    Command::ToggleStartup
+                } else if let Some((_, percent)) = size_ids.iter().find(|(id, _)| id == &event.id) {
+                    Command::SetSize(*percent)
                 } else if event.id == website {
                     return open_website();
                 } else if event.id == quit {
@@ -131,11 +174,20 @@ mod native {
             #[cfg(windows)]
             let builder = builder.with_icon(Icon::from_rgba(portrait(32)?, 32, 32)?);
             let icon = builder.build()?;
-            Ok(Self { _icon: icon, sound })
+            Ok(Self {
+                _icon: icon,
+                sound,
+                sizes,
+                startup,
+            })
         }
 
-        pub fn set_sound(&self, on: bool) {
-            self.sound.set_checked(on);
+        pub fn set_state(&self, settings: Settings, start_on_login: bool) {
+            self.sound.set_checked(settings.sound);
+            self.startup.set_checked(start_on_login);
+            for (percent, item) in &self.sizes {
+                item.set_checked(*percent == settings.size_percent);
+            }
         }
     }
 }
@@ -148,13 +200,14 @@ mod native {
     use ksni::{
         Icon, MenuItem,
         blocking::{Handle, TrayMethods},
-        menu::{CheckmarkItem, StandardItem},
+        menu::{CheckmarkItem, StandardItem, SubMenu},
     };
     use std::sync::Mutex;
 
     struct Item {
         language: Language,
-        sound: bool,
+        settings: Settings,
+        start_on_login: bool,
         icon: Vec<Icon>,
         proxy: Mutex<Proxy>,
     }
@@ -181,11 +234,44 @@ mod native {
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             let text = self.language.strings();
+            let sizes = size_options(self.language, self.settings.size_percent)
+                .map(|(percent, label, checked)| {
+                    CheckmarkItem {
+                        label,
+                        checked,
+                        activate: Box::new(move |item: &mut Self| {
+                            item.send(Command::SetSize(percent))
+                        }),
+                        ..Default::default()
+                    }
+                    .into()
+                })
+                .collect();
             vec![
-                CheckmarkItem {
-                    label: text.sound.into(),
-                    checked: self.sound,
-                    activate: Box::new(|item: &mut Self| item.send(Command::ToggleSound)),
+                SubMenu {
+                    label: text.settings.into(),
+                    submenu: vec![
+                        SubMenu {
+                            label: text.size.into(),
+                            submenu: sizes,
+                            ..Default::default()
+                        }
+                        .into(),
+                        CheckmarkItem {
+                            label: text.sound.into(),
+                            checked: self.settings.sound,
+                            activate: Box::new(|item: &mut Self| item.send(Command::ToggleSound)),
+                            ..Default::default()
+                        }
+                        .into(),
+                        CheckmarkItem {
+                            label: text.start_on_login.into(),
+                            checked: self.start_on_login,
+                            activate: Box::new(|item: &mut Self| item.send(Command::ToggleStartup)),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
                 .into(),
@@ -209,7 +295,12 @@ mod native {
     pub struct Tray(Handle<Item>);
 
     impl Tray {
-        pub fn new(language: Language, sound: bool, proxy: Proxy) -> Result<Self> {
+        pub fn new(
+            language: Language,
+            settings: Settings,
+            start_on_login: bool,
+            proxy: Proxy,
+        ) -> Result<Self> {
             let icon = [24, 48]
                 .into_iter()
                 .map(|size| {
@@ -227,15 +318,19 @@ mod native {
                 .collect::<Result<_>>()?;
             let item = Item {
                 language,
-                sound,
+                settings,
+                start_on_login,
                 icon,
                 proxy: Mutex::new(proxy),
             };
             Ok(Self(item.spawn()?))
         }
 
-        pub fn set_sound(&self, on: bool) {
-            self.0.update(|item| item.sound = on);
+        pub fn set_state(&self, settings: Settings, start_on_login: bool) {
+            self.0.update(|item| {
+                item.settings = settings;
+                item.start_on_login = start_on_login;
+            });
         }
     }
 }
@@ -245,11 +340,11 @@ mod native {
     use super::*;
     pub struct Tray;
     impl Tray {
-        pub fn new(_: Language, _: bool, _: Proxy) -> anyhow::Result<Self> {
+        pub fn new(_: Language, _: Settings, _: bool, _: Proxy) -> anyhow::Result<Self> {
             let _ = (PRODUCT, portrait);
             anyhow::bail!("No tray on this platform")
         }
-        pub fn set_sound(&self, _: bool) {}
+        pub fn set_state(&self, _: Settings, _: bool) {}
     }
 }
 
@@ -258,6 +353,23 @@ pub use native::Tray;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_language_marks_only_the_selected_size() {
+        for language in Language::ALL {
+            for current in SIZES {
+                let options: Vec<_> = size_options(language, current).collect();
+                assert_eq!(options.len(), 4);
+                for ((percent, label, checked), expected) in
+                    options.into_iter().zip([50, 100, 150, 200])
+                {
+                    assert_eq!(percent, expected);
+                    assert!(label.ends_with(&format!("({percent}%)")));
+                    assert_eq!(checked, percent == current);
+                }
+            }
+        }
+    }
 
     #[test]
     fn menu_template_keeps_the_oval_eyes_smile_and_separate_tails() {
