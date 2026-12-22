@@ -66,6 +66,22 @@ grep -Fx "$expected_exec" "$desktop" >/dev/null
 grep -Fx "$expected_try_exec" "$desktop" >/dev/null
 cmp "$desktop" "$config/autostart/net.mercen.migu.desktop"
 
+# Exercise both permission paths without modifying any system files, even as root.
+export PRIVILEGED_LOG="$temp/privileged"
+printf '#!/bin/sh\necho 1000\n' > "$project/bin/id"
+printf '#!/bin/sh\nexit 1\n' > "$project/bin/udevadm"
+cat > "$project/bin/sudo" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PRIVILEGED_LOG"
+EOF
+chmod +x "$project/bin/id" "$project/bin/udevadm" "$project/bin/sudo"
+tools/install-linux.sh --skip-build --input-access > "$temp/install-access"
+grep -Ex 'install -D -m 644 .*/packaging/linux/70-migu-mouse[.]rules /etc/udev/rules[.]d/70-migu-mouse[.]rules' "$PRIVILEGED_LOG" >/dev/null
+tools/install-linux.sh --remove-input-access > "$temp/remove-access"
+grep -Fx 'rm -f /etc/udev/rules.d/70-migu-mouse.rules' "$PRIVILEGED_LOG" >/dev/null
+test "$(grep -Fxc 'udevadm control --reload-rules' "$PRIVILEGED_LOG")" -eq 2
+test "$(grep -Fxc 'udevadm trigger --subsystem-match=input --action=change' "$PRIVILEGED_LOG")" -eq 2
+
 tools/install-linux.sh --help > "$temp/install-help"
 grep -F -- '--remove-input-access removes Migu' "$temp/install-help" >/dev/null
 if tools/install-linux.sh --skip-build --input-access --remove-input-access 2>/dev/null; then
