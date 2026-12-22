@@ -53,17 +53,26 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
   libxkbcommon libX11 alsa-lib mesa-vulkan-drivers vulkan-loader pipewire-alsa
 ```
 
-`tools/install-linux.sh`는 실행 파일을 `~/.local/bin/migu`에, `.desktop` 파일과 아이콘을 `~/.local/share`에 설치합니다. 로그인할 때 자동으로 실행하려면 `--autostart`를 붙이세요. niri를 단독으로 실행한다면 `~/.config/niri/config.kdl`에 `spawn-at-startup "migu"`를, Hyprland에서는 `hyprland.conf`에 `exec-once = migu`를 추가해도 됩니다. 릴리스용 압축 파일은 `tools/package-linux.sh`로 만들 수 있으며, 압축을 푼 뒤 `./install.sh`를 실행해도 됩니다.
+`tools/install-linux.sh`는 실행 파일을 `~/.local/bin/migu`에, `.desktop` 파일과 아이콘을 `~/.local/share`에 설치합니다. 자동 실행은 `--autostart`로 설정하세요. niri를 단독으로 실행한다면 `~/.config/niri/config.kdl`에 `spawn-at-startup "migu"`를, Hyprland에서는 `hyprland.conf`에 `exec-once = migu`를 추가해도 됩니다. `tools/package-linux.sh`로 만든 압축 파일에서는 `./install.sh`에 같은 옵션을 사용할 수 있습니다.
+
+#### Wayland에서 커서를 흔들어 부르기
+
+niri처럼 전역 커서 위치를 알려 주지 않는 환경에서는 마우스나 터치패드의 상대 이동으로 흔들기를 인식합니다. 밐빵이 밖에서의 커서 위치는 추정값이므로 실제 위치와 차이가 날 수 있습니다. 클릭과 쓰다듬기는 Wayland가 밐빵이 위에서 전달한 입력으로만 처리합니다.
+
+- `migu --check-input`으로 사용 가능한 포인터 장치를 확인하세요. 접근 권한 없이도 밐빵이 위에서 마우스를 사용할 수 있습니다.
+- `--input-access`는 선택 사항입니다. 관리자 권한으로 `/etc/udev/rules.d/70-migu-mouse.rules`를 설치합니다. 이 규칙은 키보드로 분류되지 않은 마우스, 포인팅 스틱과 터치패드에 적용됩니다. 앱도 키보드 키가 있는 복합 장치를 제외합니다.
+- **권한 범위**에 주의하세요. systemd의 `uaccess`는 활성 사용자 계정에 해당 장치의 읽기·쓰기 권한을 줍니다. 밐빵이는 읽기 전용으로 열지만 같은 사용자로 실행되는 다른 프로그램도 이 권한을 사용할 수 있습니다.
+- 규칙을 제거하려면 밐빵이를 종료하고 설치 프로그램에 `--remove-input-access`를 붙여 실행하세요. 기존 권한이 남아 있다면 장치를 다시 연결하거나 시스템을 재시작한 뒤 `migu --check-input`으로 확인하세요.
 
 Linux 데스크톱 모드는 컴포지터마다 지원 범위가 다릅니다.
 
 | 세션 | 데스크톱 모드 |
 | --- | --- |
-| niri | wlr-layer-shell 오버레이로 동작합니다. 창 위치와 여닫힘은 niri IPC로 읽습니다. niri는 전역 커서 위치를 제공하지 않으므로, 밐빵이 위에 있을 때만 커서를 따라가며 커서 흔들기로 부르기는 밐빵이 위에서 동작합니다. |
+| niri | wlr-layer-shell 오버레이로 동작합니다. 창 위치와 여닫힘은 niri IPC로 읽습니다. 포인터 장치를 읽을 수 있으면 빈 바탕화면에서도 커서를 흔들어 부를 수 있습니다. |
 | Hyprland | wlr-layer-shell 오버레이와 Hyprland IPC로 창 위치, 전역 커서 위치, 전체 화면을 읽습니다. 데스크톱 모드 전체 기능이 동작합니다. |
 | KDE Plasma 6 (Wayland) | 창 위치와 전역 커서를 KWin 스크립트로 읽습니다. 스크립트는 밐빵이가 켜져 있는 동안에만 동작합니다. 패널 위에 서며, 데스크톱 모드 전체 기능이 동작합니다. |
 | X11 | 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. |
-| 기타 Wayland | wlr-layer-shell을 지원하면 패널이 예약한 공간을 제외한 바탕화면에서 동작합니다. 창 위치와 전역 커서는 읽지 못해 바닥에서만 놉니다. wlr-layer-shell이 없으면 창 모드로 열립니다. |
+| 기타 Wayland | wlr-layer-shell을 지원하면 패널이 예약한 공간을 제외한 바탕화면에서 동작합니다. 포인터 장치 읽기 권한이 있으면 빈 바탕화면에서도 커서 흔들기로 부를 수 있고, 창 위치와 전역 커서는 읽지 못해 바닥에서만 놉니다. wlr-layer-shell이 없으면 창 모드로 열립니다. |
 
 X11에서 Mesa 24.0.2 미만의 소프트웨어 Vulkan 드라이버(lavapipe)를 쓰면 투명 창이 보이지 않는 문제가 있어 자동으로 OpenGL로 전환합니다. 이 경우 Fedora에서는 `mesa-libEGL`과 `mesa-dri-drivers`가 필요합니다.
 

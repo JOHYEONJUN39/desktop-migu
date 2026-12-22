@@ -323,6 +323,16 @@ impl Desktop {
         Ok(())
     }
 
+    /// An approximate chase target and an independent, unclipped device delta.
+    /// Keep both out of picking, handover, and native pointer routing.
+    pub fn remote_motion(&self) -> Option<(Vec2, Vec2)> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().remote_motion();
+        }
+        None
+    }
+
     /// Restrict pointer input to the pet's current bounding box. Platforms
     /// with native per-window hit testing ignore this.
     pub fn set_pointer_region(&mut self, rects: Option<&[(f32, f32, f32, f32)]>) {

@@ -391,6 +391,54 @@ fn wave(p: &mut Pet, goal: Vec2) {
     assert!(p.brain.chase_active, "{:?}", p.brain.act);
 }
 #[test]
+fn remote_pointer_shake_works_before_calibration_even_at_the_screen_edge() {
+    for counts in [1., 10., 1000.] {
+        for samples in [4, 10] {
+            let mut p = pet();
+            // The estimated position can stay clipped at the same pixel.
+            // Only the raw device deltas contain every reversal.
+            let target = Vec2::new(p.brain.edge(), 1.48);
+            let mut t = 1.;
+            for direction in [1., -1., 1., -1., 1., -1.] {
+                for _ in 0..samples {
+                    p.moved_remote(rig(), target, Vec2::X * direction * counts, t);
+                    t += 0.12 / samples as f32;
+                }
+            }
+            assert!(p.brain.chase_active, "{counts} counts, {samples} samples");
+        }
+    }
+}
+
+#[test]
+fn estimated_motion_over_the_pet_cannot_pat_or_call_on_noise() {
+    let mut p = pet();
+    for i in 0..40 {
+        let sign = if i % 2 == 0 { 1. } else { -1. };
+        p.moved_remote(
+            rig(),
+            Vec2::new(0.56 + sign * 0.05, 1.48),
+            Vec2::X * sign,
+            1. + i as f32 * 0.06,
+        );
+        assert!(!p.brain.chase_active && !matches!(p.brain.act, Pat | Hold | Press));
+    }
+}
+
+#[test]
+fn remote_one_way_travel_does_not_call() {
+    let mut p = pet();
+    for i in 0..120 {
+        p.moved_remote(
+            rig(),
+            Vec2::new(0.56, 1.48),
+            Vec2::new(120., 3.),
+            1. + i as f32 / 60.,
+        );
+    }
+    assert!(!p.brain.chase_active);
+}
+#[test]
 fn ordinary_pointer_activity_never_summons_the_pet() {
     // Keep attention high both inside the greeting radius and across the
     // stage. Neither proximity nor an idle decision is a shake gesture.

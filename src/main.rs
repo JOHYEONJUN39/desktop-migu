@@ -580,6 +580,11 @@ impl Stage {
         desktop.route(self.pane.winit_window().map(|w| w.as_ref()), hit)?;
         if let Some(pos) = cursor {
             self.move_pointer(pos, t);
+        } else if let Some((target, delta)) = desktop.remote_motion() {
+            if delta != Vec2::ZERO {
+                self.pet
+                    .moved_remote(&self.rig, self.view.world(target), delta, t);
+            }
         } else if self.pet.brain.pointer.is_some() {
             self.touch.cancel(&mut self.pet, t);
         }
@@ -1186,6 +1191,11 @@ impl ApplicationHandler<Command> for App {
     }
 }
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().any(|s| s == "--check-input") {
+        println!("{}", desktop::wayland::input::diagnose());
+        return Ok(());
+    }
     #[cfg(windows)]
     desktop::identify();
     let mut settings = Settings::load();
