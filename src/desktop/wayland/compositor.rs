@@ -157,10 +157,14 @@ impl Compositor {
     }
 
     /// Visible windows and this process's own window on `output`.
-    pub fn snapshot(&self, output: &str) -> Option<Snapshot> {
+    /// Return a snapshot and its KWin generation. Other compositors use
+    /// pull-based samplers, so they do not have a generation to compare.
+    pub fn snapshot(&self, output: &str, seen: Option<u64>) -> Option<(Option<u64>, Snapshot)> {
         match self {
-            Self::Socket { windows, .. } => windows.poll(),
-            Self::Kwin(kwin) => kwin.snapshot(output),
+            Self::Socket { windows, .. } => windows.poll().map(|snapshot| (None, snapshot)),
+            Self::Kwin(kwin) => kwin
+                .snapshot_since(output, seen)
+                .map(|(revision, snapshot)| (Some(revision), snapshot)),
             Self::Other => None,
         }
     }

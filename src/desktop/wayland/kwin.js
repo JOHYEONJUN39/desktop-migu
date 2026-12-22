@@ -153,7 +153,7 @@ const cursorChanged = channel("Cursor", 8, () => {
     const p = workspace.cursorPos;
     return p.x + " " + p.y;
 });
-const windowsChanged = channel("Windows", 16, snapshot);
+const windowsChanged = channel("Windows", 8, snapshot);
 
 function watch(window) {
     for (const name of ["frameGeometryChanged", "minimizedChanged", "fullScreenChanged",

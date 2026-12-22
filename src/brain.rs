@@ -296,6 +296,11 @@ impl Brain {
         self.support.is_some() || matches!(self.act, Hold | Hang | Drop | Leap | Hop)
     }
 
+    /// The window she is on and her own place in the world.
+    pub fn seat(&self) -> Option<(u64, Vec2)> {
+        self.support.map(|s| (s.id, Vec2::new(self.x, self.y)))
+    }
+
     // Preserve the contact's distance from the window frame through movement,
     // zoom and changes to the visible parts of a partially covered edge.
     pub fn set_ledges(&mut self, ledges: Vec<Ledge>, scale_ratio: f32) {

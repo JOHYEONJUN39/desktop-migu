@@ -28,6 +28,24 @@ const PATIENCE: Duration = Duration::from_secs(3);
 struct Desk {
     cursor: Option<Vec2>,
     windows: Option<Value>,
+    window_revision: u64,
+}
+
+impl Desk {
+    fn update_windows(&mut self, windows: Value) {
+        self.windows = Some(windows);
+        self.window_revision = self.window_revision.wrapping_add(1);
+    }
+
+    /// Return a parsed snapshot only after KWin sent a newer window list.
+    fn snapshot_since(&self, output: &str, seen: Option<u64>) -> Option<(u64, Snapshot)> {
+        if seen == Some(self.window_revision) {
+            return None;
+        }
+        let mut snapshot = parse_snapshot(self.windows.as_ref()?, output)?;
+        snapshot.cursor = self.cursor;
+        Some((self.window_revision, snapshot))
+    }
 }
 
 #[derive(Default)]
@@ -68,7 +86,7 @@ impl Receiver {
         if self.trusts(&header)
             && let Ok(value) = serde_json::from_str(text)
         {
-            self.shared.desk().windows = Some(value);
+            self.shared.desk().update_windows(value);
             self.shared.ready.notify_all();
         }
     }
@@ -177,11 +195,9 @@ impl Kwin {
         self.shared.desk().cursor
     }
 
-    pub fn snapshot(&self, output: &str) -> Option<Snapshot> {
+    pub fn snapshot_since(&self, output: &str, seen: Option<u64>) -> Option<(u64, Snapshot)> {
         let desk = self.shared.desk();
-        let mut snapshot = parse_snapshot(desk.windows.as_ref()?, output)?;
-        snapshot.cursor = desk.cursor;
-        Some(snapshot)
+        desk.snapshot_since(output, seen)
     }
 }
 
@@ -358,6 +374,24 @@ mod tests {
         assert!(!snapshot.windows[0].platform && snapshot.windows[1].platform);
         assert_eq!(snapshot.own.unwrap().left, 200.);
         assert!(parse_snapshot(&desk(), "HDMI-A-1").is_none());
+    }
+
+    #[test]
+    fn kwin_reuses_a_window_list_until_the_script_reports_a_change() {
+        let mut state = Desk::default();
+        state.update_windows(desk());
+        let (revision, snapshot) = state.snapshot_since("eDP-1", None).unwrap();
+        assert_eq!(snapshot.windows[1].rect.left, 300.5);
+        state.cursor = Some(Vec2::new(12., 40.));
+        assert!(state.snapshot_since("eDP-1", Some(revision)).is_none());
+
+        let mut moved = desk();
+        moved["windows"][3]["rect"][0] = json!(360);
+        state.update_windows(moved);
+        let (next, snapshot) = state.snapshot_since("eDP-1", Some(revision)).unwrap();
+        assert_eq!(snapshot.windows[1].rect.left, 360.);
+        assert_eq!(snapshot.cursor, state.cursor);
+        assert!(state.snapshot_since("eDP-1", Some(next)).is_none());
     }
 
     #[test]
