@@ -4,17 +4,77 @@
 //! top-left origin.  We only ask for the public window list and its geometry:
 //! no window titles, images, Accessibility access, or Screen Recording access
 //! are involved.
-use super::{WindowRect, WorkArea};
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
 use objc2_foundation::MainThreadMarker;
 use std::ffi::c_void;
 use winit::{
-    dpi::{LogicalPosition, LogicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalSize},
+    event_loop::ActiveEventLoop,
     monitor::MonitorHandle,
     platform::macos::WindowAttributesExtMacOS,
-    window::WindowAttributes,
+    window::{Window, WindowAttributes},
 };
+
+pub(super) struct State;
+
+pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
+    let monitor = el.primary_monitor()?;
+    let area = work_area(&monitor)?;
+    let dpi = monitor.scale_factor();
+    Some((State, area, dpi))
+}
+
+pub(super) fn poll(_: &mut State) -> Vec<Event> {
+    Vec::new()
+}
+
+pub(super) fn current(_: &State) -> Option<(PhysicalSize<u32>, f64)> {
+    None
+}
+
+pub(super) fn set_pointer_region(_: &mut State, _: Option<&[(f32, f32, f32, f32)]>) {}
+
+pub(super) fn locate(
+    _: &mut State,
+    area: &WorkArea,
+    window: &Window,
+    p: Vec2,
+    dpi: f64,
+) -> Option<Vec2> {
+    if (window.scale_factor() - dpi).abs() > 0.001 {
+        return cursor(&State, area);
+    }
+    let corner = window.inner_position().ok()?;
+    let origin = area.origin;
+    Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+}
+
+pub(super) fn cursor_in(_: &State, area: &WorkArea, window: &Window) -> Option<Vec2> {
+    let cursor = cursor(&State, area)?;
+    let corner = window.inner_position().ok()?;
+    let origin = area.origin;
+    Some(cursor - Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
+}
+
+pub(super) fn watches_lesson(_: &State) -> bool {
+    true
+}
+
+pub(super) fn has_global_cursor(_: &State) -> bool {
+    true
+}
+
+pub(super) fn uses_window(_: &State) -> bool {
+    true
+}
+
+pub(super) fn begin_handover(_: &State) {}
+
+pub(super) fn end_handover(_: &State) {}
+
+pub(super) fn set_cursor_override(_: &State, _: Vec2) {}
 
 type CFIndex = isize;
 type CFTypeRef = *const c_void;
@@ -134,7 +194,7 @@ unsafe fn window_from_dictionary(
 
 /// Returns normal application windows from front to back.  A list rather than
 /// a snapshot is deliberate: the desktop layer polls this while windows move.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+pub(super) fn windows(_: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
     let frame = (
         -area.origin.x as f32,
         -area.origin.y as f32,
@@ -186,7 +246,7 @@ pub(super) fn work_area(_: &MonitorHandle) -> Option<WorkArea> {
     primary_work_area()
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     // SAFETY: called by the AppKit event loop on the main thread. Only the
     // current location is read, including while the window ignores clicks.
     let p = unsafe { NSEvent::mouseLocation() };
@@ -197,7 +257,7 @@ pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+pub(super) fn button(_: &State) -> bool {
     // SAFETY: a class property that reads the current hardware state.
     unsafe { NSEvent::pressedMouseButtons() & 1 != 0 }
 }
@@ -230,7 +290,7 @@ mod tests {
             top: 1080.,
             scale: 1.,
         };
-        let windows = windows(&area).expect("Core Graphics window query");
+        let windows = windows(&State, &area).expect("Core Graphics window query");
         assert!(!windows.is_empty(), "logged-in desktop has an app window");
         for window in windows {
             assert!(window.left.is_finite() && window.top.is_finite());
