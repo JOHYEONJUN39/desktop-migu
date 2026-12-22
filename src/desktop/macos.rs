@@ -290,7 +290,7 @@ mod tests {
             top: 1080.,
             scale: 1.,
         };
-        let windows = windows(&area).expect("Core Graphics window query");
+        let windows = windows(&State, &area).expect("Core Graphics window query");
         assert!(!windows.is_empty(), "logged-in desktop has an app window");
         for window in windows {
             assert!(window.left.is_finite() && window.top.is_finite());
