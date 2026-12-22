@@ -4,7 +4,7 @@
 //! top-left origin.  We only ask for the public window list and its geometry:
 //! no window titles, images, Accessibility access, or Screen Recording access
 //! are involved.
-use super::{WindowRect, WorkArea};
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
@@ -16,6 +16,32 @@ use winit::{
     platform::macos::{MonitorHandleExtMacOS, WindowAttributesExtMacOS},
     window::WindowAttributes,
 };
+
+pub(super) struct State;
+
+pub(super) fn poll(_: &mut State) -> Vec<Event> {
+    Vec::new()
+}
+
+pub(super) fn set_pointer_region(_: &mut State, _: Option<&[(f32, f32, f32, f32)]>) {}
+
+pub(super) fn watches_lesson(_: &State) -> bool {
+    true
+}
+
+pub(super) fn has_global_cursor(_: &State) -> bool {
+    true
+}
+
+pub(super) fn uses_window(_: &State) -> bool {
+    true
+}
+
+pub(super) fn begin_handover(_: &State) {}
+
+pub(super) fn end_handover(_: &State) {}
+
+pub(super) fn set_cursor_override(_: &State, _: Vec2) {}
 
 type CFIndex = isize;
 type CFTypeRef = *const c_void;
@@ -135,7 +161,7 @@ unsafe fn window_from_dictionary(
 
 /// Returns normal application windows from front to back.  A list rather than
 /// a snapshot is deliberate: the desktop layer polls this while windows move.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+pub(super) fn windows(_: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
     let left = (area.screen_origin.x - area.origin.x) as f32;
     let top = (area.screen_origin.y - area.origin.y) as f32;
     let frame = (
@@ -235,7 +261,7 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     Some(work_area_for_screen(&screen, main_top))
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     // SAFETY: called by the AppKit event loop on the main thread. Only the
     // current location is read, including while the window ignores clicks.
     let p = unsafe { NSEvent::mouseLocation() };
@@ -246,7 +272,7 @@ pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+pub(super) fn button(_: &State) -> bool {
     // SAFETY: a class property that reads the current hardware state.
     unsafe { NSEvent::pressedMouseButtons() & 1 != 0 }
 }
@@ -280,7 +306,7 @@ mod tests {
             top: 1080.,
             scale: 1.,
         };
-        let windows = windows(&area).expect("Core Graphics window query");
+        let windows = windows(&State, &area).expect("Core Graphics window query");
         assert!(!windows.is_empty(), "logged-in desktop has an app window");
         for window in windows {
             assert!(window.left.is_finite() && window.top.is_finite());

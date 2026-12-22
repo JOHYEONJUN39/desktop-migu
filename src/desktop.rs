@@ -14,6 +14,9 @@ use winit::{
     window::{Window, WindowAttributes, WindowButtons, WindowLevel},
 };
 
+#[cfg(target_os = "linux")]
+use std::{cell::RefCell, rc::Rc};
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -25,7 +28,32 @@ use windows as platform;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub(crate) mod wayland;
+#[cfg(target_os = "linux")]
 use linux as platform;
+
+/// Surface and input changes reported by a platform overlay.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug)]
+pub enum Event {
+    Resized,
+    PointerMoved(Vec2),
+    PointerLeft,
+    Button(bool),
+    Closed,
+}
+
+/// The system took her surface away, usually with the monitor it was on.
+#[derive(Debug)]
+pub struct Lost;
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The desktop surface was closed")
+    }
+}
+
+impl std::error::Error for Lost {}
 
 #[derive(Clone, Copy, PartialEq)]
 struct WorkArea {
@@ -111,7 +139,8 @@ fn keep_active<M: PartialEq>(
 }
 
 pub struct Desktop {
-    // The active screen is always first. Only it needs a native overlay.
+    state: platform::State,
+    // Native overlays follow the first screen. Wayland owns its output.
     screens: Vec<(MonitorHandle, WorkArea)>,
     next_layout: Instant,
     next_windows: Instant,
@@ -134,6 +163,8 @@ pub fn requested() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
+#[cfg(target_os = "linux")]
+pub use linux::{start_over, x11_adapter, x11_gl_alpha};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 
@@ -178,9 +209,19 @@ impl Desktop {
         if !requested() {
             return None;
         }
-        let screens = displays(el.available_monitors(), None, el.primary_monitor());
-        screens.first()?;
+        #[cfg(target_os = "linux")]
+        let state = linux::start()?;
+        #[cfg(not(target_os = "linux"))]
+        let state = platform::State;
+        let screens = if platform::uses_window(&state) {
+            let screens = displays(el.available_monitors(), None, el.primary_monitor());
+            screens.first()?;
+            screens
+        } else {
+            Vec::new()
+        };
         Some(Self {
+            state,
             screens,
             next_layout: Instant::now() + Duration::from_secs(1),
             next_windows: Instant::now(),
@@ -192,7 +233,29 @@ impl Desktop {
         })
     }
 
+    /// Whether the shared window loop owns a native window for this desktop.
+    /// Wayland desktop mode uses a layer-shell surface instead.
+    pub fn uses_window(&self) -> bool {
+        platform::uses_window(&self.state)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn layer(&self) -> Option<Rc<RefCell<wayland::Layer>>> {
+        platform::layer(&self.state)
+    }
+
     fn area(&self) -> WorkArea {
+        #[cfg(target_os = "linux")]
+        if let Some((size, scale)) = linux::current(&self.state) {
+            let origin = PhysicalPosition::new(0, 0);
+            return WorkArea {
+                origin,
+                size,
+                screen_origin: origin,
+                screen_size: size,
+                scale,
+            };
+        }
         self.screens[0].1
     }
 
@@ -248,6 +311,12 @@ impl Desktop {
 
     /// A point of another window, in the pixels of this one.
     pub fn locate(&self, window: &Window, p: Vec2) -> Option<Vec2> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer
+                .borrow_mut()
+                .locate_window_point(p, window.scale_factor());
+        }
         Some(
             self.area()
                 .convert(p, window.inner_position().ok()?, window.scale_factor()),
@@ -257,16 +326,26 @@ impl Desktop {
     /// The cursor in the tutorial window, even when it moved to another screen.
     pub fn cursor_in(&self, window: &Window) -> Option<Vec2> {
         let area = self.area();
-        let global = platform::cursor(&area)? + offset(area.origin);
+        let global = self.cursor_position()? + offset(area.origin);
         Some(
             global * (pixels_per_unit(window.scale_factor()) / self.pixels_per_unit())
                 - offset(window.inner_position().ok()?),
         )
     }
 
+    /// Whether the platform can report the pointer outside our own windows.
+    pub fn watches_lesson(&self) -> bool {
+        platform::watches_lesson(&self.state)
+    }
+
+    /// Whether the platform knows the pointer position everywhere on screen.
+    pub fn has_global_cursor(&self) -> bool {
+        platform::has_global_cursor(&self.state)
+    }
+
     /// Where the hand carrying her is, and whether it still holds on.
     pub fn hand(&self) -> (Option<Vec2>, bool) {
-        (platform::cursor(&self.area()), platform::button())
+        (self.cursor_position(), platform::button(&self.state))
     }
 
     /// Leave the Dock once the menu bar icon is the only way back.
@@ -289,7 +368,8 @@ impl Desktop {
     }
 
     // Re-enumerate even during a drag, including unplugging the active display.
-    pub fn refresh(&mut self, window: &Window, now: Instant) -> bool {
+    pub fn refresh(&mut self, window: Option<&Window>, now: Instant) -> bool {
+        let Some(window) = window else { return false };
         if now < self.next_layout {
             return false;
         }
@@ -320,7 +400,8 @@ impl Desktop {
 
     // A point in this overlay can be outside it. During a drag use the entire
     // display, so crossing a menu bar or a taskbar doesn't break the grip.
-    pub fn follow(&mut self, window: &Window, now: Instant, p: Vec2) -> Option<Vec2> {
+    pub fn follow(&mut self, window: Option<&Window>, now: Instant, p: Vec2) -> Option<Vec2> {
+        let window = window?;
         let from = self.area();
         let (i, at) = self
             .screens
@@ -334,13 +415,17 @@ impl Desktop {
     }
 
     pub fn cursor_position(&self) -> Option<Vec2> {
-        platform::cursor(&self.area())
+        platform::cursor(&self.state, &self.area())
     }
 
     pub fn contact(&self, brain: &crate::brain::Brain, view: &View) -> Option<Vec2> {
         let (id, distance) = brain.window_contact()?;
         let frame = self.windows.iter().find(|w| w.id == id && w.platform)?;
         Some(Vec2::new(frame.left + distance * view.scale, frame.top))
+    }
+
+    pub fn poll(&mut self) -> Vec<Event> {
+        platform::poll(&mut self.state)
     }
 
     // Track a supporting window at the drawing rate. Poll less often while
@@ -360,7 +445,7 @@ impl Desktop {
             return false;
         }
         self.next_windows = now + interval;
-        let Some(windows) = platform::windows(&self.area()) else {
+        let Some(windows) = platform::windows(&self.state, &self.area()) else {
             return false;
         };
         let fullscreen = ledges::fullscreen(&windows, [self.size().width, self.size().height]);
@@ -381,12 +466,34 @@ impl Desktop {
         (p.x >= 0. && p.y >= 0. && p.x < size.width as f32 && p.y < size.height as f32).then_some(p)
     }
 
-    pub fn route(&mut self, window: &Window, hit: bool) -> anyhow::Result<()> {
-        if hit != self.interactive {
+    pub fn route(&mut self, window: Option<&Window>, hit: bool) -> anyhow::Result<()> {
+        if let Some(window) = window
+            && hit != self.interactive
+        {
             window.set_cursor_hittest(hit)?;
             self.interactive = hit;
         }
         Ok(())
+    }
+
+    /// Restrict pointer input to the pet's current bounding box. Platforms
+    /// with native per-window hit testing ignore this.
+    pub fn set_pointer_region(&mut self, rects: Option<&[(f32, f32, f32, f32)]>) {
+        platform::set_pointer_region(&mut self.state, rects);
+    }
+
+    /// Remember that the current press began in the tutorial window and will
+    /// end there rather than in the desktop window.
+    pub fn begin_handover(&mut self) {
+        platform::begin_handover(&self.state);
+    }
+
+    pub fn end_handover(&mut self) {
+        platform::end_handover(&self.state);
+    }
+
+    pub fn set_cursor_override(&mut self, pos: Vec2) {
+        platform::set_cursor_override(&self.state, pos);
     }
 }
 
@@ -424,21 +531,38 @@ pub fn on_pet(drawing: &Drawing, rig: &Rig, q: Vec2) -> bool {
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 mod platform {
     use super::*;
+    pub(super) struct State;
     pub(super) fn work_area(_: &winit::monitor::MonitorHandle) -> Option<WorkArea> {
         None
     }
-    pub(super) fn cursor(_: &WorkArea) -> Option<Vec2> {
+    pub(super) fn cursor(_: &State, _: &WorkArea) -> Option<Vec2> {
         None
     }
-    pub(super) fn windows(_: &WorkArea) -> Option<Vec<WindowRect>> {
+    pub(super) fn windows(_: &State, _: &WorkArea) -> Option<Vec<WindowRect>> {
         None
     }
-    pub(super) fn button() -> bool {
+    pub(super) fn button(_: &State) -> bool {
         false
     }
     pub(super) fn attributes(attrs: WindowAttributes) -> WindowAttributes {
         attrs
     }
+    pub(super) fn poll(_: &mut State) -> Vec<Event> {
+        Vec::new()
+    }
+    pub(super) fn set_pointer_region(_: &mut State, _: Option<&[(f32, f32, f32, f32)]>) {}
+    pub(super) fn watches_lesson(_: &State) -> bool {
+        false
+    }
+    pub(super) fn has_global_cursor(_: &State) -> bool {
+        false
+    }
+    pub(super) fn uses_window(_: &State) -> bool {
+        true
+    }
+    pub(super) fn begin_handover(_: &State) {}
+    pub(super) fn end_handover(_: &State) {}
+    pub(super) fn set_cursor_override(_: &State, _: Vec2) {}
 }
 
 #[cfg(test)]

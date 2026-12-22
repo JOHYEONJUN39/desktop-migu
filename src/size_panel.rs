@@ -101,7 +101,13 @@ impl SizePanel {
             )?,
         );
         let surface = instance.create_surface(window.clone())?;
-        let pane = Pane::new(window, surface, adapter, &renderer.d, false)?;
+        let pane = Pane::new(
+            crate::PaneTarget::Window(window),
+            surface,
+            adapter,
+            &renderer.d,
+            false,
+        )?;
         let guide = Guide::new(&renderer.d, pane.config.format, language);
         Ok(Self {
             pane,
@@ -112,7 +118,9 @@ impl SizePanel {
     }
 
     pub fn window(&self) -> &Window {
-        &self.pane.window
+        self.pane
+            .winit_window()
+            .expect("the size control is a native window")
     }
 
     pub fn show(&self) {

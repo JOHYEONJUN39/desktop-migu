@@ -1,4 +1,4 @@
-use super::{WindowRect, WorkArea};
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
@@ -7,6 +7,32 @@ use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{Window, WindowAttributes},
 };
+
+pub(super) struct State;
+
+pub(super) fn poll(_: &mut State) -> Vec<Event> {
+    Vec::new()
+}
+
+pub(super) fn set_pointer_region(_: &mut State, _: Option<&[(f32, f32, f32, f32)]>) {}
+
+pub(super) fn watches_lesson(_: &State) -> bool {
+    true
+}
+
+pub(super) fn has_global_cursor(_: &State) -> bool {
+    true
+}
+
+pub(super) fn uses_window(_: &State) -> bool {
+    true
+}
+
+pub(super) fn begin_handover(_: &State) {}
+
+pub(super) fn end_handover(_: &State) {}
+
+pub(super) fn set_cursor_override(_: &State, _: Vec2) {}
 
 #[repr(C)]
 struct Point {
@@ -144,7 +170,7 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     })
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     let mut point = Point { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(Vec2::new(
         (point.x - area.origin.x) as f32,
@@ -298,7 +324,7 @@ unsafe extern "system" fn enumerate_window(window: Hwnd, data: isize) -> i32 {
 
 /// Enumerate visible top-level windows in front-to-back order.
 /// Coordinates are physical pixels in the transparent overlay's space.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+pub(super) fn windows(_: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
     let mut state = WindowEnumeration {
         area,
         items: vec![],
@@ -313,7 +339,7 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+pub(super) fn button(_: &State) -> bool {
     // The key state is physical, so follow a left-handed mouse setting.
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
         VK_RBUTTON

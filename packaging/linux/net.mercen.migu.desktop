@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Migu
+Comment=An interactive 3D desktop pet
+Exec=migu
+TryExec=migu
+Icon=net.mercen.migu
+Terminal=false
+Categories=Utility;Amusement;
+StartupWMClass=net.mercen.migu
