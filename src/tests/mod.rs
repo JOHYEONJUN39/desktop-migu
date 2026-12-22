@@ -3337,3 +3337,50 @@ fn size_panel_draws_each_locale_at_the_ends_and_default_of_the_slider() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_window_supports_either_end_of_the_sill_through_a_slow_display_crossing() {
+    let view = desktop::view(1440, 900, 1., 1.);
+    for rightward in [true, false] {
+        let mut brain = brain::Brain::new(12, view.limits());
+        let distance = if rightward { 40. } else { 480. };
+        let x = |p: f32| if rightward { p } else { 1440. - p };
+        let frame = |p: f32| {
+            let left = x(p) - distance;
+            ledges::WindowRect {
+                id: 13,
+                left,
+                right: left + 520.,
+                top: 430.,
+                bottom: 810.,
+                platform: true,
+                fullscreen: false,
+            }
+        };
+        let start = view.world(Vec2::new(x(940.), 430.));
+        brain.set_ledges(ledges::visible(&[frame(940.)], &view), 1.);
+        assert!(brain.catch_ledge(start + Vec2::Y, start - Vec2::Y));
+        for p in [
+            1060., 1170., 1240., 1340., 1360., 1380., 1400., 1420., 1439., 0., 1., 20., 60., 150.,
+        ] {
+            brain.set_ledges(ledges::visible(&[frame(p)], &view), 1.);
+            brain.tick();
+            let (id, offset) = brain
+                .window_contact()
+                .unwrap_or_else(|| panic!("lost contact at {p}, rightward={rightward}"));
+            assert_eq!(id, 13);
+            assert!((offset * view.scale - distance).abs() < 0.01);
+            assert!(brain.x.abs() <= brain.edge() + 1e-5);
+        }
+        // Occlusion at the true contact still breaks support.
+        let cover = ledges::WindowRect {
+            id: 14,
+            left: x(150.) - 30.,
+            right: x(150.) + 30.,
+            top: 350.,
+            ..frame(150.)
+        };
+        brain.set_ledges(ledges::visible(&[cover, frame(150.)], &view), 1.);
+        assert!(brain.window_contact().is_none());
+    }
+}

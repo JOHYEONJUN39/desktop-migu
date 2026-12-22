@@ -335,20 +335,18 @@ impl Brain {
         for &new in &self.ledges {
             let contact = new.anchor + offset;
             let x = contact.clamp(-limit, limit);
-            if new.id != old.id
-                || contact.abs() > self.limits.x
-                || !new.supports(x)
-                || contact < new.left
-                || contact > new.right
-            {
+            if new.id != old.id || contact.abs() > self.limits.x || !new.supports(contact) {
                 continue;
             }
             self.shift_x(x - self.x);
             self.y += new.y - old.y;
-            // At a seam her silhouette stays inside the current screen. Keep
-            // the unclipped contact so the next sample can cross to its neighbor.
+            // Keep the displayed feet and their support in the same space.
+            // The frame-relative offset survives clipping and the next tick.
+            let shift = x - contact;
             self.support = Some(Ledge {
                 anchor: x - offset,
+                left: new.left + shift,
+                right: new.right + shift,
                 ..new
             });
             return;
