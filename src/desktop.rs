@@ -92,7 +92,7 @@ pub fn requested() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::start_over;
+pub use linux::{start_over, x11_adapter, x11_gl_alpha};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 

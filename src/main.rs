@@ -153,15 +153,17 @@ impl Pane {
             use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
             // On X11, Vulkan can inherit the alpha channel from the
             // transparent 32-bit visual selected by winit.
-            config.alpha_mode = [
+            let alpha = [
                 PreMultiplied,
                 PostMultiplied,
                 #[cfg(target_os = "linux")]
                 wgpu::CompositeAlphaMode::Inherit,
             ]
             .into_iter()
-            .find(|a| capabilities.alpha_modes.contains(a))
-            .context("Transparent window unavailable. Try --windowed")?;
+            .find(|a| capabilities.alpha_modes.contains(a));
+            #[cfg(target_os = "linux")]
+            let alpha = alpha.or_else(|| desktop::x11_gl_alpha(target.winit_window()?, adapter));
+            config.alpha_mode = alpha.context("Transparent window unavailable. Try --windowed")?;
         }
         if let Some(&format) = capabilities.formats.iter().find(|t| !t.is_srgb()) {
             config.format = format;
@@ -284,7 +286,14 @@ impl Stage {
             home.set_cursor_hittest(false)?;
         }
         let surface = home.create_surface(&instance)?;
-        let (adapter, device, queue) = render::device(&instance, Some(&surface)).await?;
+        let adapter = render::adapter(&instance, Some(&surface)).await?;
+        #[cfg(target_os = "linux")]
+        let adapter = if transparent && !home.is_layer() {
+            desktop::x11_adapter(&instance, &surface, adapter)?
+        } else {
+            adapter
+        };
+        let (device, queue) = adapter.request_device(&Default::default()).await?;
         let mut pane = Pane::new(home, surface, &adapter, &device, transparent)?;
         let mut waiting = None;
         if let Some(window) = lesson {

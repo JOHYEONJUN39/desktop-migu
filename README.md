@@ -65,6 +65,8 @@ Linux 데스크톱 모드는 컴포지터마다 지원 범위가 다릅니다.
 | X11 | 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. |
 | 기타 Wayland | wlr-layer-shell을 지원하면 패널이 예약한 공간을 제외한 바탕화면에서 동작합니다. 창 위치와 전역 커서는 읽지 못해 바닥에서만 놉니다. wlr-layer-shell이 없으면 창 모드로 열립니다. |
 
+X11에서 Mesa 24.0.2 미만의 소프트웨어 Vulkan 드라이버(lavapipe)를 쓰면 투명 창이 보이지 않는 문제가 있어 자동으로 OpenGL로 전환합니다. 이 경우 Fedora에서는 `mesa-libEGL`과 `mesa-dri-drivers`가 필요합니다.
+
 트레이 아이콘은 StatusNotifierItem(D-Bus)을 지원하는 패널이나 셸(예: Noctalia, Waybar)에 표시됩니다. 트레이가 없어도 프로그램은 계속 동작합니다.
 
 창 안에서만 놀려면 명령 끝에 `-- --windowed`를, 튜토리얼을 다시 보려면 `-- --tutorial`을 붙이세요. 테스트는 `cargo test --release --locked`로 실행합니다.

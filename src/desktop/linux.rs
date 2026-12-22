@@ -184,10 +184,15 @@ impl Connection {
         self.cardinals(window, property).contains(&state)
     }
 
-    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+    fn attributes(&self, window: Xid) -> Option<XWindowAttributes> {
         let mut attributes = unsafe { core::mem::zeroed::<XWindowAttributes>() };
         let found = unsafe { XGetWindowAttributes(self.0, window, &mut attributes) };
-        (found != 0 && attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
+        (found != 0).then_some(attributes)
+    }
+
+    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+        let attributes = self.attributes(window)?;
+        (attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
             .then_some((attributes.width, attributes.height))
     }
 
@@ -246,6 +251,59 @@ impl Drop for Connection {
     fn drop(&mut self) {
         unsafe { XCloseDisplay(self.0) };
     }
+}
+
+// Before Mesa 24.0.2, lavapipe always sent 24-bit XPutImage requests.
+// X11 rejects those with BadMatch on our 32-bit transparent window.
+fn needs_x11_gl(info: &wgpu::AdapterInfo) -> bool {
+    if info.backend != wgpu::Backend::Vulkan
+        || info.device_type != wgpu::DeviceType::Cpu
+        || info.driver != "llvmpipe"
+    {
+        return false;
+    }
+    let Some(version) = info.driver_info.strip_prefix("Mesa ") else {
+        return false;
+    };
+    let mut numbers = version.split(['.', '-', ' ']).map(str::parse::<u32>);
+    match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => (major, minor, patch) < (24, 0, 2),
+        _ => false,
+    }
+}
+
+pub fn x11_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    adapter: wgpu::Adapter,
+) -> anyhow::Result<wgpu::Adapter> {
+    if !needs_x11_gl(&adapter.get_info()) {
+        return Ok(adapter);
+    }
+    instance
+        .enumerate_adapters(wgpu::Backends::GL)
+        .into_iter()
+        .find(|gl| gl.is_surface_supported(surface))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "X11 transparency needs Mesa EGL/OpenGL or Mesa 24.0.2+. Try --windowed"
+            )
+        })
+}
+
+// wgpu's GL backend only advertises Opaque, but Mesa EGL preserves the
+// alpha channel on an ARGB X11 visual. Never accept a 24-bit window here.
+pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::CompositeAlphaMode> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let info = adapter.get_info();
+    if info.backend != wgpu::Backend::Gl || !info.driver_info.contains("Mesa ") {
+        return None;
+    }
+    let RawWindowHandle::Xlib(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let attributes = with_connection(|c| c.attributes(handle.window))??;
+    (attributes.depth == 32).then_some(wgpu::CompositeAlphaMode::Opaque)
 }
 
 fn x11_available() -> bool {
@@ -598,5 +656,39 @@ pub(super) fn has_global_cursor(state: &State) -> bool {
     match state {
         State::X11 => true,
         State::Wayland(layer) => layer.borrow().has_global_cursor(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_old_lavapipe_needs_the_x11_workaround() {
+        let mut info = wgpu::AdapterInfo {
+            name: "llvmpipe (LLVM 15.0.7, 256 bits)".into(),
+            vendor: 0x10005,
+            device: 0,
+            device_type: wgpu::DeviceType::Cpu,
+            driver: "llvmpipe".into(),
+            driver_info: "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)".into(),
+            backend: wgpu::Backend::Vulkan,
+        };
+        assert!(needs_x11_gl(&info));
+        for version in ["Mesa 24.0.1", "Mesa 22.3.6"] {
+            info.driver_info = version.into();
+            assert!(needs_x11_gl(&info));
+        }
+        for version in ["Mesa 24.0.2", "Mesa 25.2.8", "Mesa unknown", ""] {
+            info.driver_info = version.into();
+            assert!(!needs_x11_gl(&info));
+        }
+        info.driver_info = "Mesa 23.2.1".into();
+        info.backend = wgpu::Backend::Gl;
+        assert!(!needs_x11_gl(&info));
+        info.backend = wgpu::Backend::Vulkan;
+        info.device_type = wgpu::DeviceType::IntegratedGpu;
+        info.driver = "Intel open-source Mesa driver".into();
+        assert!(!needs_x11_gl(&info));
     }
 }
