@@ -4,6 +4,7 @@
 //! through it selectively, so the overlay is its own protocol surface.
 pub mod compositor;
 mod kwin;
+mod sampler;
 
 use self::compositor::Compositor;
 use super::Event;

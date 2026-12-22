@@ -543,7 +543,9 @@ pub(super) fn locate(
             let origin = area.origin;
             Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
         }
-        State::Wayland(layer) => layer.borrow_mut().locate_window_point(p, dpi),
+        State::Wayland(layer) => layer
+            .borrow_mut()
+            .locate_window_point(p, window.scale_factor()),
     }
 }
 
@@ -574,19 +576,19 @@ pub(super) fn layer(state: &State) -> Option<Rc<RefCell<wayland::Layer>>> {
     }
 }
 
-pub(super) fn begin_handover(state: &mut State) {
+pub(super) fn begin_handover(state: &State) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().begin_handover();
     }
 }
 
-pub(super) fn end_handover(state: &mut State) {
+pub(super) fn end_handover(state: &State) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().end_handover();
     }
 }
 
-pub(super) fn set_cursor_override(state: &mut State, pos: Vec2) {
+pub(super) fn set_cursor_override(state: &State, pos: Vec2) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().set_cursor_override(Some(pos));
     }

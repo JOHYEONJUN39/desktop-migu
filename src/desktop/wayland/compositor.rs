@@ -2,7 +2,7 @@
 //! the visible application windows, the pointer position, and the focused
 //! output. Hyprland and niri both publish these over their own sockets, and
 //! KWin through a script.
-use super::kwin::Kwin;
+use super::{kwin::Kwin, sampler::Sampler};
 use crate::ledges::WindowRect;
 use glam::Vec2;
 use serde_json::Value;
@@ -85,19 +85,41 @@ pub struct Snapshot {
 }
 
 pub enum Compositor {
-    Hyprland(Hyprland),
-    Niri(Niri),
+    Socket {
+        output: Output,
+        windows: Sampler<Snapshot>,
+        cursor: Option<Sampler<Vec2>>,
+    },
     Kwin(Kwin),
     Other,
 }
 
 impl Compositor {
     pub fn detect() -> Self {
-        if let Some(hyprland) = Hyprland::connect() {
-            return Self::Hyprland(hyprland);
+        // Pick the target output once at startup. After that, a stalled window
+        // query must not delay either the next frame or a pointer update.
+        if let Some((hyprland, output)) = Hyprland::connect() {
+            let name = output.name.clone();
+            let pointer = hyprland.clone();
+            if let Ok(windows) = Sampler::new(move || hyprland.snapshot(&name)) {
+                return Self::Socket {
+                    output,
+                    windows,
+                    cursor: Sampler::new(move || pointer.cursor()).ok(),
+                };
+            }
         }
-        if let Some(niri) = Niri::connect() {
-            return Self::Niri(niri);
+        if let Some(niri) = Niri::connect()
+            && let Some(output) = niri.focused_output()
+        {
+            let name = output.name.clone();
+            if let Ok(windows) = Sampler::new(move || niri.snapshot(&name)) {
+                return Self::Socket {
+                    output,
+                    windows,
+                    cursor: None,
+                };
+            }
         }
         if let Some(kwin) = Kwin::connect() {
             return Self::Kwin(kwin);
@@ -110,7 +132,13 @@ impl Compositor {
     }
 
     pub fn supplies_cursor(&self) -> bool {
-        matches!(self, Self::Hyprland(_) | Self::Kwin(_))
+        matches!(
+            self,
+            Self::Socket {
+                cursor: Some(_),
+                ..
+            } | Self::Kwin(_)
+        )
     }
 
     /// Whether the overlay can leave the panels uncovered, because the
@@ -122,8 +150,7 @@ impl Compositor {
     /// The output that should host the pet when the session starts.
     pub fn focused_output(&self) -> Option<Output> {
         match self {
-            Self::Hyprland(hyprland) => hyprland.focused_output(),
-            Self::Niri(niri) => niri.focused_output(),
+            Self::Socket { output, .. } => Some(output.clone()),
             Self::Kwin(kwin) => kwin.focused_output(),
             Self::Other => None,
         }
@@ -132,8 +159,7 @@ impl Compositor {
     /// Visible windows and this process's own window on `output`.
     pub fn snapshot(&self, output: &str) -> Option<Snapshot> {
         match self {
-            Self::Hyprland(hyprland) => hyprland.snapshot(output),
-            Self::Niri(niri) => niri.snapshot(output),
+            Self::Socket { windows, .. } => windows.poll(),
             Self::Kwin(kwin) => kwin.snapshot(output),
             Self::Other => None,
         }
@@ -142,9 +168,9 @@ impl Compositor {
     /// Global logical pointer position when the compositor reports it.
     pub fn cursor(&self) -> Option<Vec2> {
         match self {
-            Self::Hyprland(hyprland) => hyprland.cursor(),
+            Self::Socket { cursor, .. } => cursor.as_ref()?.poll(),
             Self::Kwin(kwin) => kwin.cursor(),
-            Self::Niri(_) | Self::Other => None,
+            Self::Other => None,
         }
     }
 }
@@ -195,12 +221,13 @@ fn hex_id(value: &Value) -> Option<u64> {
     None
 }
 
-pub struct Hyprland {
+#[derive(Clone)]
+struct Hyprland {
     socket: PathBuf,
 }
 
 impl Hyprland {
-    fn connect() -> Option<Self> {
+    fn connect() -> Option<(Self, Output)> {
         let signature = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
         let mut candidates = Vec::new();
         if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") {
@@ -226,14 +253,11 @@ impl Hyprland {
             candidates.insert(0, signature_path.join(".socket.sock"));
         }
         for socket in candidates {
-            let candidate = Self {
-                socket: socket.clone(),
-            };
-            if candidate
-                .request("monitors")
-                .is_some_and(|value| value.is_array())
+            let candidate = Self { socket };
+            if let Some(monitors) = candidate.request("monitors")
+                && let Some(output) = monitors.as_array().and_then(|m| parse_hyprland_output(m))
             {
-                return Some(candidate);
+                return Some((candidate, output));
             }
         }
         None
@@ -249,15 +273,6 @@ impl Hyprland {
         serde_json::from_str(&body).ok()
     }
 
-    fn monitors(&self) -> Option<Vec<Value>> {
-        Some(self.request("monitors")?.as_array()?.clone())
-    }
-
-    fn focused_output(&self) -> Option<Output> {
-        let monitors = self.monitors()?;
-        parse_hyprland_output(&monitors)
-    }
-
     fn cursor(&self) -> Option<Vec2> {
         parse_hyprland_cursor(&self.request("cursorpos")?)
     }
@@ -265,8 +280,7 @@ impl Hyprland {
     fn snapshot(&self, output_name: &str) -> Option<Snapshot> {
         let monitors = self.request("monitors")?;
         let clients = self.request("clients")?;
-        let cursor = self.cursor();
-        parse_hyprland_snapshot(&monitors, &clients, cursor, output_name)
+        parse_hyprland_snapshot(&monitors, &clients, output_name)
     }
 }
 
@@ -302,7 +316,6 @@ fn parse_hyprland_cursor(value: &Value) -> Option<Vec2> {
 fn parse_hyprland_snapshot(
     monitors: &Value,
     clients: &Value,
-    cursor: Option<Vec2>,
     output_name: &str,
 ) -> Option<Snapshot> {
     let monitors = monitors.as_array()?;
@@ -415,11 +428,11 @@ fn parse_hyprland_snapshot(
         output: Some(output),
         windows,
         own,
-        cursor,
+        cursor: None,
     })
 }
 
-pub struct Niri {
+struct Niri {
     socket: PathBuf,
 }
 
@@ -682,9 +695,7 @@ mod tests {
                 "fullscreen": 0, "focusHistoryID": 1
             }
         ]);
-        let snapshot =
-            parse_hyprland_snapshot(&monitors, &clients, Some(Vec2::new(2000., 300.)), "DP-2")
-                .unwrap();
+        let snapshot = parse_hyprland_snapshot(&monitors, &clients, "DP-2").unwrap();
         let output = snapshot.output.unwrap();
         assert_eq!(
             (output.origin, output.width, output.height, output.scale),
@@ -695,7 +706,11 @@ mod tests {
         assert_eq!(snapshot.windows[0].id, 0xb);
         assert_eq!(snapshot.windows[1].id, 0xa);
         assert_eq!(snapshot.own.unwrap().left, 2100.);
-        assert_eq!(snapshot.cursor, Some(Vec2::new(2000., 300.)));
+        assert_eq!(snapshot.cursor, None);
+        assert_eq!(
+            parse_hyprland_cursor(&serde_json::json!({"x": 2000, "y": 300})),
+            Some(Vec2::new(2000., 300.))
+        );
 
         let fullscreen = serde_json::json!([{
             "id": 1, "name": "DP-2", "x": 1920, "y": 0,
@@ -707,7 +722,7 @@ mod tests {
             "size": [2560, 1440], "workspace": { "id": 4, "name": "4" },
             "monitor": 1, "pid": 9, "fullscreen": 2
         }]);
-        let snapshot = parse_hyprland_snapshot(&fullscreen, &clients, None, "DP-2").unwrap();
+        let snapshot = parse_hyprland_snapshot(&fullscreen, &clients, "DP-2").unwrap();
         assert!(snapshot.windows[0].fullscreen);
     }
 

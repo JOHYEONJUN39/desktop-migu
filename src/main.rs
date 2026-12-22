@@ -91,17 +91,17 @@ impl PaneTarget {
         }
     }
     fn request_redraw(&self) {
-        if let Self::Window(window) = self {
+        if let Some(window) = self.winit_window() {
             window.request_redraw();
         }
     }
     fn set_visible(&self, visible: bool) {
-        if let Self::Window(window) = self {
-            let _ = window.set_visible(visible);
+        if let Some(window) = self.winit_window() {
+            window.set_visible(visible);
         }
     }
     fn set_cursor_hittest(&self, hit: bool) -> Result<()> {
-        if let Self::Window(window) = self {
+        if let Some(window) = self.winit_window() {
             window.set_cursor_hittest(hit)?;
         }
         Ok(())
@@ -392,7 +392,7 @@ impl Stage {
             .winit_window()
             .and_then(|window| {
                 desktop
-                    .locate(window, self.view.screen(hand), window.scale_factor())
+                    .locate(window, self.view.screen(hand), self.pane.scale_factor())
                     .or_else(|| desktop.hand().0)
             })
             .unwrap_or(view.origin);
@@ -534,56 +534,54 @@ impl Stage {
     fn poll_desktop(&mut self) -> Result<()> {
         self.carry();
         self.watch_lesson();
-        if self.desktop.is_none() {
-            return Ok(());
-        }
-        let regions = if self.fullscreen() {
-            None
-        } else {
-            pet_regions(&self.pet, &self.rig, &self.view, self.pane.dpi())
-        };
-        let t = self.start.elapsed().as_secs_f32();
-        // Hyprland reports the pointer everywhere, so the overlay can ignore
-        // every click that is not on her silhouette. Without a global cursor
-        // the part boxes double as the hover sensor.
-        let click_through = self.desktop.as_ref().is_some_and(|desktop| {
-            desktop.has_global_cursor()
-                && !desktop.pressed
-                && !desktop.carried
-                && self.touch.accepts_mouse(t)
-                && desktop.cursor().is_none_or(|pos| {
-                    !desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos))
-                })
-        });
-        if let Some(desktop) = &mut self.desktop {
-            desktop.set_pointer_region(if click_through {
-                None
-            } else {
-                regions.as_deref()
-            });
-        }
         let Some(desktop) = &mut self.desktop else {
             return Ok(());
         };
-        if !self.touch.accepts_mouse(t) || desktop.pressed {
-            return Ok(());
-        }
-        let cursor = desktop.cursor();
+        let t = self.start.elapsed().as_secs_f32();
+        let tracking = self.touch.accepts_mouse(t) && !desktop.pressed;
+        let cursor = tracking.then(|| desktop.cursor()).flatten();
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
+        // Only layer-shell needs an input region. When we have a global
+        // cursor, keep the overlay click-through until it reaches the pet.
+        if self.pane.is_layer() {
+            let click_through = tracking && !desktop.carried && desktop.has_global_cursor() && !hit;
+            let regions = if click_through || desktop.fullscreen {
+                None
+            } else {
+                pet_regions(&self.pet, &self.rig, &self.view, self.pane.dpi())
+            };
+            desktop.set_pointer_region(regions.as_deref());
+        }
+        if !tracking {
+            return Ok(());
+        }
         desktop.route(self.pane.winit_window().map(|w| w.as_ref()), hit)?;
         if let Some(pos) = cursor {
             self.move_pointer(pos, t);
-        } else {
-            if self.pet.brain.pointer.is_some() {
-                self.touch.cancel(&mut self.pet, t);
-            }
+        } else if self.pet.brain.pointer.is_some() {
+            self.touch.cancel(&mut self.pet, t);
         }
         Ok(())
     }
     // Wayland delivers pointer buttons through the compositor surface rather
     // than a winit window on the desktop overlay.
-    fn pump_platform(&mut self) -> Result<()> {
+    fn pump_platform(&mut self, now: Instant) -> Result<()> {
+        // Keep asynchronous cursor and window samples current before the
+        // tutorial hands the pet over to the overlay.
+        if let Some((_, desktop)) = &mut self.waiting
+            && !desktop.uses_window()
+        {
+            if desktop
+                .poll()
+                .iter()
+                .any(|e| matches!(e, desktop::Event::Closed))
+            {
+                return Err(desktop::Lost.into());
+            }
+            desktop.scan(now, false);
+            return Ok(());
+        }
         let events = self.desktop.as_mut().map(Desktop::poll).unwrap_or_default();
         for event in events {
             match event {
@@ -659,7 +657,7 @@ impl Stage {
     // The rig can wake at 120 Hz. Only a new exposure invalidates the
     // window. An OS repaint always reuses the same drawing.
     fn update(&mut self, now: Instant) -> Result<()> {
-        self.pump_platform()?;
+        self.pump_platform(now)?;
         self.update_windows(now)?;
         if self.fullscreen() {
             if self.pane.is_layer() {
@@ -910,7 +908,7 @@ impl Stage {
                 if let Some(pos) = desktop.locate(
                     &window,
                     Vec2::new(position.x as f32, position.y as f32),
-                    window.scale_factor(),
+                    self.pane.scale_factor(),
                 ) {
                     desktop.set_cursor_override(pos);
                 }

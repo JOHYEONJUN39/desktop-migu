@@ -32,6 +32,7 @@ pub(crate) mod wayland;
 use linux as platform;
 
 /// Surface and input changes reported by a platform overlay.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug)]
 pub enum Event {
     Resized,
@@ -328,15 +329,15 @@ impl Desktop {
     /// Remember that the current press began in the tutorial window and will
     /// end there rather than in the desktop window.
     pub fn begin_handover(&mut self) {
-        platform::begin_handover(&mut self.state);
+        platform::begin_handover(&self.state);
     }
 
     pub fn end_handover(&mut self) {
-        platform::end_handover(&mut self.state);
+        platform::end_handover(&self.state);
     }
 
     pub fn set_cursor_override(&mut self, pos: Vec2) {
-        platform::set_cursor_override(&mut self.state, pos);
+        platform::set_cursor_override(&self.state, pos);
     }
 }
 
