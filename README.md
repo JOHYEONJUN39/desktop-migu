@@ -11,6 +11,8 @@ Rust와 wgpu로 만든 하츠네 미쿠 비공식 팬 프로젝트입니다.
 
 [Mac용 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-macOS-arm64.zip) 또는 [Windows용 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip)을 받아 압축을 풀고 `Desktop Migu.app` 또는 `Desktop Migu.exe`를 여세요.
 
+Linux x64에서는 [tar.gz 파일](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-Linux-x64.tar.gz)의 압축을 풀고 폴더 안에서 `./migu`를 실행하세요. [Linux 설치 안내](#linuxfedora에서-실행하기)에서 필요한 라이브러리와 데스크톱별 지원 범위를 확인할 수 있습니다.
+
 처음에는 튜토리얼 창이 열립니다. 마지막에 밐빵이를 들어 올리면 바탕화면으로 데려올 수 있어요.
 
 ### 소스에서 빌드하기
@@ -83,8 +85,8 @@ npm --prefix web run dev
 ### 릴리스와 배포
 
 - `v1.2.3` 형식의 태그를 푸시하면 [릴리스 워크플로](.github/workflows/release.yml)가 태그의 버전으로 macOS arm64, Windows x64, Linux x64 앱을 빌드해 GitHub Releases에 올립니다. GitHub에서 직접 정식 릴리스를 게시한 경우에는 누락된 압축 파일만 추가합니다.
-- 홈페이지는 GitHub에서 최신으로 지정한 릴리스의 ZIP을 내려받습니다. [다운로드 주소](web/src/site.js)에 쓰는 파일명은 각 버전에서 동일하게 유지하세요.
-- [웹 배포 워크플로](.github/workflows/web.yml)는 `main`에 웹사이트나 데모 관련 변경이 올라오거나 릴리스가 완료되면 실행됩니다. 최신 정식 릴리스에 macOS와 Windows ZIP이 모두 준비된 경우에만 최신 `main`을 Vercel에 배포합니다.
+- 홈페이지는 GitHub에서 최신으로 지정한 릴리스의 압축 파일을 내려받습니다. [다운로드 주소](web/src/site.js)에 쓰는 파일명은 각 버전에서 동일하게 유지하세요.
+- [웹 배포 워크플로](.github/workflows/web.yml)는 `main`에 웹사이트나 데모 관련 변경이 올라오거나 릴리스가 완료되면 실행됩니다. 최신 정식 릴리스에 macOS와 Windows용 ZIP, Linux용 tar.gz가 모두 준비된 경우에만 최신 `main`을 Vercel에 배포합니다.
 
 처음 연결할 때는 Vercel 프로젝트의 루트 디렉터리를 저장소 최상위로 설정하고 `migu.mercen.net`을 연결하세요. GitHub의 `Release` 환경에 `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`를 시크릿으로 등록합니다. 중복 배포를 막기 위해 [Vercel 설정](vercel.json)에서 Git 자동 배포를 껐습니다.
 
