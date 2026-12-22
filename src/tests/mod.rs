@@ -1,4 +1,5 @@
 pub(super) mod capture;
+mod following;
 mod review;
 mod tutorial;
 

@@ -428,11 +428,14 @@ impl Desktop {
         platform::poll(&mut self.state)
     }
 
-    // Track a supporting window at the drawing rate. Poll less often while
+    // Track a supporting window at the drawing rate, or as often as we are
+    // called if the system reports changes by itself. Poll less often while
     // playing on the desktop floor, and keep polling while fullscreen.
     pub fn scan(&mut self, now: Instant, tracking: bool) -> bool {
         let interval = Duration::from_millis(if self.fullscreen {
             300
+        } else if tracking && platform::reports_windows(&self.state) {
+            0
         } else if tracking {
             50
         } else {
@@ -555,6 +558,9 @@ mod platform {
         false
     }
     pub(super) fn has_global_cursor(_: &State) -> bool {
+        false
+    }
+    pub(super) fn reports_windows(_: &State) -> bool {
         false
     }
     pub(super) fn uses_window(_: &State) -> bool {

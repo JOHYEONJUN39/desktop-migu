@@ -606,6 +606,14 @@ pub(super) fn set_cursor_override(state: &State, pos: Vec2) {
     }
 }
 
+/// Whether reading the windows only looks at what the compositor last sent.
+pub(super) fn reports_windows(state: &State) -> bool {
+    match state {
+        State::X11 => false,
+        State::Wayland(layer) => layer.borrow().reports_windows(),
+    }
+}
+
 pub(super) fn has_global_cursor(state: &State) -> bool {
     match state {
         State::X11 => true,

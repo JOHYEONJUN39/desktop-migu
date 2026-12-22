@@ -33,6 +33,10 @@ pub(super) fn has_global_cursor(_: &State) -> bool {
     true
 }
 
+pub(super) fn reports_windows(_: &State) -> bool {
+    false
+}
+
 pub(super) fn uses_window(_: &State) -> bool {
     true
 }
