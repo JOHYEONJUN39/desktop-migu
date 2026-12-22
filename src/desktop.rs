@@ -41,6 +41,18 @@ pub enum Event {
     Closed,
 }
 
+/// The system took her surface away, usually with the monitor it was on.
+#[derive(Debug)]
+pub struct Lost;
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The desktop surface was closed")
+    }
+}
+
+impl std::error::Error for Lost {}
+
 #[derive(Clone, Copy, PartialEq)]
 struct WorkArea {
     origin: PhysicalPosition<i32>,
@@ -78,6 +90,8 @@ pub fn requested() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
+#[cfg(target_os = "linux")]
+pub use linux::start_over;
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 

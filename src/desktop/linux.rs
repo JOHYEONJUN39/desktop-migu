@@ -417,10 +417,43 @@ pub(super) fn available() -> bool {
     x11_available()
 }
 
+/// Set for a process that replaced one whose monitor went away.
+const RETURNING: &str = "MIGU_RETURNING";
+
+/// Replace this process with a fresh one that waits for a monitor. Only
+/// returns when that fails.
+pub fn start_over() -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => return error.into(),
+    };
+    std::process::Command::new(program)
+        .args(std::env::args_os().skip(1).filter(|a| a != "--tutorial"))
+        .env(RETURNING, "1")
+        .exec()
+        .into()
+}
+
+fn open_layer() -> anyhow::Result<wayland::Layer> {
+    if std::env::var_os(RETURNING).is_none() {
+        return wayland::Layer::new();
+    }
+    // The remaining monitors settle first. With the lid closed there may be
+    // none for hours.
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        match wayland::Layer::new() {
+            Err(error) if error.is::<wayland::NoOutput>() => {}
+            result => return result,
+        }
+    }
+}
+
 pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
     {
-        let layer = match wayland::Layer::new() {
+        let layer = match open_layer() {
             Ok(layer) => layer,
             Err(error) => {
                 eprintln!("Wayland desktop unavailable: {error}");

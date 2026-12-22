@@ -245,6 +245,10 @@ struct Stage {
     tutorial: Option<Tutorial>,
     output: Option<audio::Output>,
     retry_audio: Instant,
+    // Fields drop in order. The graphics driver still talks to the overlay's
+    // Wayland connection while it shuts down, so that has to go last.
+    #[cfg(target_os = "linux")]
+    _layer: Option<Rc<RefCell<desktop::wayland::Layer>>>,
 }
 impl Stage {
     /// On the desktop, `lesson` is the ordinary window for the tutorial.
@@ -256,6 +260,8 @@ impl Stage {
         settings: Settings,
         language: Option<Language>,
     ) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let layer = desktop.as_ref().and_then(Desktop::layer);
         let transparent = desktop.is_some();
         let instance = desktop::instance(transparent);
         let home = if let Some(window) = window {
@@ -334,6 +340,8 @@ impl Stage {
             tutorial,
             output: None,
             retry_audio: start,
+            #[cfg(target_os = "linux")]
+            _layer: layer,
         })
     }
     fn resize(&mut self) {
@@ -604,7 +612,7 @@ impl Stage {
                     let t = self.start.elapsed().as_secs_f32();
                     self.overlay_button(pressed, t);
                 }
-                desktop::Event::Closed => {}
+                desktop::Event::Closed => return Err(desktop::Lost.into()),
             }
         }
         Ok(())
@@ -1109,6 +1117,12 @@ impl ApplicationHandler<Command> for App {
             self.sync_tray();
         }
     }
+    // The graphics driver also talks to winit's Wayland connection while it
+    // shuts down, and that closes together with the event loop.
+    #[cfg(target_os = "linux")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.stage = None;
+    }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if el.exiting() {
             return;
@@ -1161,8 +1175,13 @@ fn main() -> Result<()> {
         error: None,
     };
     event_loop.run_app(&mut app)?;
-    if let Some(error) = app.error {
-        return Err(error);
+    let error = app.error.take();
+    // Leave the desktop tidy before anything else happens.
+    drop(app);
+    match error {
+        #[cfg(target_os = "linux")]
+        Some(error) if error.is::<desktop::Lost>() => Err(desktop::start_over()),
+        Some(error) => Err(error),
+        None => Ok(()),
     }
-    Ok(())
 }

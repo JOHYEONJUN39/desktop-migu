@@ -3,6 +3,7 @@
 //! Wayland does not let a client position an ordinary window or pass clicks
 //! through it selectively, so the overlay is its own protocol surface.
 pub mod compositor;
+mod kwin;
 
 use self::compositor::Compositor;
 use super::Event;
@@ -22,6 +23,18 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 const BTN_LEFT: u32 = 0x110;
+
+/// No monitor is connected, or none that would take the overlay.
+#[derive(Debug)]
+pub struct NoOutput;
+
+impl std::fmt::Display for NoOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No monitor is available for the overlay")
+    }
+}
+
+impl std::error::Error for NoOutput {}
 
 struct OutputBinding {
     global: u32,
@@ -329,6 +342,10 @@ impl Layer {
             .roundtrip(&mut state)
             .map_err(|e| anyhow!("Wayland globals: {e}"))?;
 
+        if state.outputs.is_empty() {
+            return Err(NoOutput.into());
+        }
+
         let compositor_ipc = Compositor::detect();
         let preferred = compositor_ipc.focused_output();
         let chosen = preferred.as_ref().and_then(|preferred| {
@@ -380,7 +397,12 @@ impl Layer {
                 | zwlr_layer_surface_v1::Anchor::Left
                 | zwlr_layer_surface_v1::Anchor::Right,
         );
-        layer_surface.set_exclusive_zone(-1);
+        // Zero stands on top of the panels, -1 covers them.
+        layer_surface.set_exclusive_zone(if compositor_ipc.respects_panels() {
+            0
+        } else {
+            -1
+        });
         layer_surface
             .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
         layer_surface.set_size(0, 0);
@@ -414,7 +436,7 @@ impl Layer {
             }
         }
         let Some((width, height)) = configure else {
-            bail!("Wayland layer surface did not configure");
+            return Err(NoOutput.into());
         };
         let fallback = preferred.as_ref().map(|o| (o.width, o.height));
         let logical = match (width, height, fallback) {
@@ -587,10 +609,11 @@ impl Layer {
     }
 
     fn set_scale(&mut self, scale: f64) -> bool {
+        let scale = scale.max(1.0);
         if (scale - self.scale).abs() < 1e-3 {
             return false;
         }
-        self.scale = scale.max(1.0);
+        self.scale = scale;
         self.update_output_geometry();
         true
     }

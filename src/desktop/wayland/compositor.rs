@@ -1,6 +1,8 @@
 //! Compositor IPC used for information Wayland does not expose to clients:
 //! the visible application windows, the pointer position, and the focused
-//! output. Hyprland and niri both publish these over their own sockets.
+//! output. Hyprland and niri both publish these over their own sockets, and
+//! KWin through a script.
+use super::kwin::Kwin;
 use crate::ledges::WindowRect;
 use glam::Vec2;
 use serde_json::Value;
@@ -23,13 +25,20 @@ pub struct LogicalRect {
 }
 
 impl LogicalRect {
-    fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+    pub(super) fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             left: x,
             top: y,
             right: x + width,
             bottom: y + height,
         }
+    }
+
+    pub(super) fn overlaps(self, other: Self) -> bool {
+        other.left < self.right
+            && other.right > self.left
+            && other.top < self.bottom
+            && other.bottom > self.top
     }
 
     fn contains(self, other: Self, tolerance: f32) -> bool {
@@ -51,7 +60,7 @@ pub struct Output {
 }
 
 impl Output {
-    fn rect(&self) -> LogicalRect {
+    pub(super) fn rect(&self) -> LogicalRect {
         LogicalRect::new(self.origin.x, self.origin.y, self.width, self.height)
     }
 }
@@ -78,6 +87,7 @@ pub struct Snapshot {
 pub enum Compositor {
     Hyprland(Hyprland),
     Niri(Niri),
+    Kwin(Kwin),
     Other,
 }
 
@@ -89,6 +99,9 @@ impl Compositor {
         if let Some(niri) = Niri::connect() {
             return Self::Niri(niri);
         }
+        if let Some(kwin) = Kwin::connect() {
+            return Self::Kwin(kwin);
+        }
         Self::Other
     }
 
@@ -97,7 +110,13 @@ impl Compositor {
     }
 
     pub fn supplies_cursor(&self) -> bool {
-        matches!(self, Self::Hyprland(_))
+        matches!(self, Self::Hyprland(_) | Self::Kwin(_))
+    }
+
+    /// Whether the overlay can leave the panels uncovered, because the
+    /// compositor tells where it ends up.
+    pub fn respects_panels(&self) -> bool {
+        matches!(self, Self::Kwin(_))
     }
 
     /// The output that should host the pet when the session starts.
@@ -105,6 +124,7 @@ impl Compositor {
         match self {
             Self::Hyprland(hyprland) => hyprland.focused_output(),
             Self::Niri(niri) => niri.focused_output(),
+            Self::Kwin(kwin) => kwin.focused_output(),
             Self::Other => None,
         }
     }
@@ -114,6 +134,7 @@ impl Compositor {
         match self {
             Self::Hyprland(hyprland) => hyprland.snapshot(output),
             Self::Niri(niri) => niri.snapshot(output),
+            Self::Kwin(kwin) => kwin.snapshot(output),
             Self::Other => None,
         }
     }
@@ -122,6 +143,7 @@ impl Compositor {
     pub fn cursor(&self) -> Option<Vec2> {
         match self {
             Self::Hyprland(hyprland) => hyprland.cursor(),
+            Self::Kwin(kwin) => kwin.cursor(),
             Self::Niri(_) | Self::Other => None,
         }
     }
@@ -138,7 +160,7 @@ fn connect(path: &PathBuf) -> Option<UnixStream> {
     Some(stream)
 }
 
-fn number(value: &Value, key: &str) -> Option<f64> {
+pub(super) fn number(value: &Value, key: &str) -> Option<f64> {
     value.get(key)?.as_f64()
 }
 
@@ -150,7 +172,7 @@ fn boolean(value: &Value, key: &str) -> Option<bool> {
     value.get(key)?.as_bool()
 }
 
-fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
 

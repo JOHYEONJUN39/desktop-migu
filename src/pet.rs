@@ -150,8 +150,9 @@ impl Pet {
             || b.sway.abs() > 0.001
             || self.suspension.moving()
             || b.tail_grip.is_some()
-            || !matches!(b.act, Stand | Rest | Watch | Lie | Flop)
-            || (self.frame > 0 && b.t < 0.75)
+            // Between two drawings an ordinary pose only moves in a straight
+            // line, which the next drawing integrates just as finely.
+            || matches!(b.act, Hold | Hang | Drop | Press | Brush)
     }
     pub fn until_next(&self) -> f32 {
         let next = (DT - self.bank).max(0.);
