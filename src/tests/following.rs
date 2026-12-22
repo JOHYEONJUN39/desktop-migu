@@ -62,9 +62,74 @@ fn the_held_point_stays_under_the_hand_between_drawings() {
     for i in 1..=5 {
         let q = grip + Vec2::new(0.04 * i as f32, 0.5);
         p.moved(r, q, 0.75 + i as f32 * 0.005);
-        p.stick(r);
+        p.stick();
         assert!(held(&p).distance(q) < 1e-3, "{:?} {q:?}", held(&p));
     }
     assert_eq!(p.frame, frame);
-    assert_eq!(p.stick(r).length(), 0., "nothing left to catch up");
+    assert_eq!(p.stick().length(), 0., "nothing left to catch up");
+}
+
+#[test]
+fn the_held_drawing_stays_inside_the_screen_between_poses() {
+    let r = rig();
+    let mut p = pet();
+    let from = grab_tie(&mut p) + Vec2::Y * 0.6;
+    p.moved(r, from, 0.2);
+    steps(&mut p, 10);
+    let edge = Vec2::new(p.brain.limits.x - 0.01, from.y);
+    for i in 1..=48 {
+        let t = 0.7 + i as f32 / 120.;
+        p.moved(r, from.lerp(edge, (i as f32 / 42.).min(1.)), t);
+        p.advance(r, 1. / 120., t);
+        p.stick();
+        check(&p);
+    }
+}
+
+#[test]
+fn a_flick_shows_the_last_touch_even_when_it_arrives_on_release() {
+    use winit::event::TouchPhase::*;
+    let r = rig();
+    let view = View::new(1024, 704, 1.);
+    let mut input = touch::TouchInput::default();
+    let mut p = pet();
+    let start = visible(&p, rig::TIE);
+    let grip = start + Vec2::Y * 0.7;
+    let end = grip + Vec2::new(0.16, 0.05);
+    let mut send =
+        |p: &mut Pet, phase, q, t| input.event(finger(&view, 1, phase, q), t, &view, 1., r, p);
+    send(&mut p, Started, start, 0.);
+    send(&mut p, Moved, grip, 0.2);
+    steps(&mut p, 10);
+    let hit = p.brain.hold.unwrap();
+    let frame = p.frame;
+    send(&mut p, Ended, end, 0.71);
+    assert_eq!(p.brain.act, Drop);
+    p.advance(r, 1. / 120., 0.71);
+    let slide = p.stick();
+    let held = p
+        .drawing
+        .screen_point(hit.position(r, &p.drawing.points).truncate());
+    assert_eq!(p.frame, frame);
+    assert!(held.distance(end) < 1e-4, "{held} {end}");
+    assert!(slide.distance(end - grip) < 1e-4);
+    assert_eq!(p.stick(), Vec2::ZERO);
+}
+
+#[test]
+fn a_click_releases_the_latest_hanging_position_once() {
+    let r = rig();
+    let mut p = pet();
+    let start = Vec2::new(0., 1.43);
+    p.moved(r, start, 0.);
+    p.brain.enter(Hang);
+    steps(&mut p, 6);
+    assert_eq!(p.stick(), Vec2::ZERO, "the pose already includes the grip");
+    let by = Vec2::new(0.08, 0.06);
+    p.moved(r, start + by * 0.5, 0.31);
+    p.moved(r, start + by, 0.32);
+    p.button(r, true, 0.32);
+    assert_eq!(p.brain.act, Drop);
+    assert!(p.stick().distance(by) < 1e-4);
+    assert_eq!(p.stick(), Vec2::ZERO);
 }

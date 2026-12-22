@@ -286,6 +286,7 @@ pub struct Layer {
     override_cursor: Option<Vec2>,
     global_cursor: Option<Vec2>,
     own_window: Option<compositor::LogicalRect>,
+    window_revision: Option<u64>,
     pending_events: VecDeque<Event>,
 }
 
@@ -481,6 +482,7 @@ impl Layer {
             override_cursor: None,
             global_cursor: None,
             own_window: None,
+            window_revision: None,
             pending_events: VecDeque::new(),
         };
         layer.refresh_cursor();
@@ -688,11 +690,11 @@ impl Layer {
         self.override_cursor = cursor;
     }
 
-    pub fn windows(&mut self) -> Option<Vec<WindowRect>> {
+    fn snapshot_windows(&mut self, seen: Option<u64>) -> Option<(Option<u64>, Vec<WindowRect>)> {
         if !self.compositor_ipc.supports_surfaces() {
             return None;
         }
-        let snapshot = self.compositor_ipc.snapshot(&self.output_name)?;
+        let (revision, snapshot) = self.compositor_ipc.snapshot(&self.output_name, seen)?;
         if let Some(output) = &snapshot.output {
             self.output_origin = output.origin;
             if output.scale > 0. && self.set_scale(output.scale) {
@@ -703,11 +705,16 @@ impl Layer {
         if let Some(cursor) = snapshot.cursor {
             self.global_cursor = Some((cursor - self.output_origin) * self.dpi as f32);
         }
-        Some(compositor::physical_windows(
-            &snapshot,
-            self.output_origin,
-            self.dpi,
+        Some((
+            revision,
+            compositor::physical_windows(&snapshot, self.output_origin, self.dpi),
         ))
+    }
+
+    pub fn windows(&mut self) -> Option<Vec<WindowRect>> {
+        let (revision, windows) = self.snapshot_windows(self.window_revision)?;
+        self.window_revision = revision;
+        Some(windows)
     }
 
     /// Convert a point in the tutorial window's physical pixels into the
@@ -715,7 +722,9 @@ impl Layer {
     /// niri exposes our own window's geometry instead.
     pub fn locate_window_point(&mut self, point: Vec2, window_dpi: f64) -> Option<Vec2> {
         if self.own_window.is_none() && self.compositor_ipc.supports_surfaces() {
-            self.windows();
+            // This one-off lookup supplies the tutorial geometry. Let the
+            // desktop scan consume the same KWin generation afterwards.
+            self.snapshot_windows(None);
         }
         if let Some(cursor) = self.global_cursor {
             return Some(cursor);

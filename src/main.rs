@@ -714,7 +714,7 @@ impl Stage {
         }
         self.sync_audio();
         self.poll_desktop()?;
-        slide += self.pet.stick(&self.rig);
+        slide += self.pet.stick();
         // Smaller steps than a quarter of a pixel cannot be seen.
         let slid = slide.length() * self.view.scale > 0.25;
         if slid {

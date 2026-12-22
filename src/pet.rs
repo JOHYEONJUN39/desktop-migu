@@ -21,6 +21,8 @@ pub struct Pet {
     // both happen before the next drawing.
     pub drawing: Drawing,
     live: Drawing,
+    // The last hand movement can arrive in the same event as the release.
+    pending_drag: Vec2,
     live_capsules: Vec<Capsule>,
     animator: Animator,
     cel: Option<(u64, Acting)>,
@@ -49,6 +51,7 @@ impl Pet {
             pointer: Gesture::default(),
             drawing: Drawing::new(r),
             live: Drawing::new(r),
+            pending_drag: Vec2::ZERO,
             live_capsules: vec![],
             animator: Animator::default(),
             cel: None,
@@ -89,12 +92,14 @@ impl Pet {
     fn follow(&mut self, r: &Rig, q: Vec2) -> bool {
         let b = &mut self.brain;
         let d = &mut self.live;
-        let anchor = match b.act {
-            Hold => b.hold.map(|hit| hit.position(r, &d.points).truncate()),
-            Hang => d.pin,
+        let grip = |drawing: &Drawing| match b.act {
+            Hold => b
+                .hold
+                .map(|hit| hit.position(r, &drawing.points).truncate()),
+            Hang => drawing.pin,
             _ => None,
         };
-        let Some(anchor) = anchor else {
+        let Some(anchor) = grip(d) else {
             return false;
         };
         let (lo, hi) = d.rotated_bounds();
@@ -105,6 +110,9 @@ impl Pet {
         b.y = (lo.y + shift.y).max(0.);
         let changed = d.shift != shift;
         d.shift = shift;
+        if let Some(shown) = grip(&self.drawing) {
+            self.pending_drag = d.screen_point(anchor) - self.drawing.screen_point(shown);
+        }
         changed
     }
     /// Slide the current drawing along with the window she sits on. The next
@@ -112,23 +120,17 @@ impl Pet {
     pub fn ride(&mut self, by: Vec2) {
         self.drawing.shift += by;
     }
-    /// Keep the held point of the current drawing under the hand. The pose
-    /// itself still changes only on the drawing clock.
-    pub fn stick(&mut self, r: &Rig) -> Vec2 {
-        let b = &self.brain;
-        let at = |d: &Drawing| {
-            let anchor = match b.act {
-                Hold => b.hold.map(|hit| hit.position(r, &d.points).truncate()),
-                Hang => d.pin,
-                _ => None,
-            };
-            anchor.map(|p| d.screen_point(p))
-        };
-        let (Some(live), Some(shown)) = (at(&self.live), at(&self.drawing)) else {
+    /// Apply the latest hand movement once, even if the grip has since ended.
+    pub fn stick(&mut self) -> Vec2 {
+        let by = std::mem::take(&mut self.pending_drag);
+        if by == Vec2::ZERO {
             return Vec2::ZERO;
-        };
-        self.drawing.shift += live - shown;
-        live - shown
+        }
+        // The displayed pose can extend further than the live mesh.
+        let (lo, hi) = self.drawing.rotated_bounds();
+        let before = self.drawing.shift;
+        self.drawing.shift = confine(before + by, lo, hi, self.brain.limits);
+        self.drawing.shift - before
     }
     pub fn button(&mut self, r: &Rig, down: bool, t: f32) {
         if down {
@@ -299,6 +301,7 @@ impl Pet {
         let comics = self.drawing.comics;
         let sprites = std::mem::take(&mut self.drawing.sprites);
         self.drawing = self.live.clone();
+        self.pending_drag = Vec2::ZERO;
         self.drawing.comics = comics;
         self.drawing.sprites = sprites;
     }
