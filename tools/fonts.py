@@ -48,6 +48,8 @@ def characters(languages):
         )
         for text in re.findall(r'"([^"]*)"', block[1]):
             found.update(map(ord, text))
+    # The size control draws its percentage one glyph at a time.
+    found.update(map(ord, "0123456789%"))
     return found
 
 

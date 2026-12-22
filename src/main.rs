@@ -17,6 +17,7 @@ mod physics;
 mod render;
 mod rig;
 mod settings;
+mod size_panel;
 mod staging;
 mod strings;
 mod suspension;
@@ -39,6 +40,7 @@ use pet::Pet;
 use render::{Renderer, View};
 use rig::Rig;
 use settings::Settings;
+use size_panel::{Response, SizePanel};
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -51,7 +53,7 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, KeyCode, NamedKey},
     window::{Window, WindowId},
 };
 
@@ -136,6 +138,8 @@ struct Stage {
     // Her transparent desktop window, hidden while the tutorial is open.
     waiting: Option<(Pane, Desktop)>,
     leaving: Option<Leaving>,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     renderer: Renderer,
     view: View,
     rig: Rig,
@@ -183,7 +187,12 @@ impl Stage {
         }
         let rig = Rig::load()?;
         let card = language.map(|_| Card::new(pane.size(), pane.dpi()));
-        let (view, limits) = stage(&pane, desktop.is_some(), waiting.as_ref());
+        let zoom = if language.is_some() {
+            1.
+        } else {
+            settings.zoom()
+        };
+        let (view, limits) = stage(&pane, desktop.as_ref(), waiting.as_ref(), zoom);
         let mut pet = Pet::new(
             &rig,
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64,
@@ -209,6 +218,8 @@ impl Stage {
             desktop,
             waiting,
             leaving: None,
+            instance,
+            adapter,
             renderer,
             view,
             rig,
@@ -229,17 +240,44 @@ impl Stage {
         if !self.pane.resize(&self.renderer.d) {
             return;
         }
-        let old_scale = self.view.scale;
-        (self.view, self.pet.brain.limits) =
-            stage(&self.pane, self.desktop.is_some(), self.waiting.as_ref());
-        if let Some(tutorial) = &mut self.tutorial {
-            tutorial.card = Card::new(self.pane.size(), self.pane.dpi());
+        // The desktop uses its monitor's work area as soon as we switch.
+        // Native resize notifications can arrive a frame later.
+        if self.desktop.is_none() {
+            if let Some(tutorial) = &mut self.tutorial {
+                tutorial.card = Card::new(self.pane.size(), self.pane.dpi());
+            }
+            self.reframe(1., None);
         }
+        self.pane.window.request_redraw();
+    }
+    fn reframe(&mut self, units: f32, hand: Option<Vec2>) {
+        // Keep the lesson's demonstration under the instructions even at 200%.
+        let zoom = if self.tutorial.is_some() {
+            1.
+        } else {
+            self.settings.zoom()
+        };
+        let (view, limits) = stage(
+            &self.pane,
+            self.desktop.as_ref(),
+            self.waiting.as_ref(),
+            zoom,
+        );
+        let ratio = self.view.scale * units / view.scale;
+        self.pet.brain.limits = limits;
+        reposition(&mut self.pet, &self.view, &view, ratio, hand);
+        self.view = view;
         if let Some(desktop) = &self.desktop {
-            desktop.update_surfaces(&mut self.pet.brain, &self.view, old_scale / self.view.scale);
-            let edge = self.pet.brain.edge();
-            self.pet.brain.x = self.pet.brain.x.clamp(-edge, edge);
-            self.pet.pose(&self.rig);
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, ratio);
+        }
+        self.pet.pose(&self.rig);
+        self.seen = self.start.elapsed().as_secs_f32();
+        self.pane.window.request_redraw();
+    }
+    fn set_size(&mut self, percent: u16) {
+        self.settings.size_percent = percent.clamp(settings::MIN_SIZE, settings::MAX_SIZE);
+        if self.tutorial.is_none() {
+            self.reframe(1., None);
         }
     }
     fn fullscreen(&self) -> bool {
@@ -264,18 +302,16 @@ impl Stage {
         };
         let now = Instant::now();
         desktop.refresh(&pane.window, now);
+        let hand = self.pet.brain.pointer.unwrap_or_default();
+        let at = desktop
+            .locate(&self.pane.window, self.view.screen(hand))
+            .or_else(|| desktop.cursor_position())
+            .unwrap_or(self.view.origin);
+        let at = desktop.follow(&pane.window, now, at).unwrap_or(at);
         pane.window.set_visible(true);
         let pane = std::mem::replace(&mut self.pane, pane);
         self.pane.resize(&self.renderer.d);
-        let (view, limits) = stage(&self.pane, true, None);
-        let hand = self.pet.brain.pointer.unwrap_or_default();
-        let at = desktop
-            .locate(
-                &pane.window,
-                self.view.screen(hand),
-                self.pane.window.scale_factor(),
-            )
-            .unwrap_or(view.origin);
+        let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
         let (by, old) = desktop::hand_over(&self.view, &view, hand, at);
         self.pet.relocate(by);
         self.view = view;
@@ -318,10 +354,11 @@ impl Stage {
             }
         } else if tutorial.faded(dt) {
             self.tutorial = None;
+            self.reframe(1., None);
         }
         self.pane.window.request_redraw();
     }
-    // Follow the hand that took her out of the tutorial until it lets go.
+    // Keep following the hand after the overlay changes windows or displays.
     fn carry(&mut self) {
         let Some(desktop) = self.desktop.as_mut().filter(|d| d.carried) else {
             return;
@@ -396,16 +433,18 @@ impl Stage {
         if !self.touch.accepts_mouse(t) || desktop.pressed {
             return Ok(());
         }
-        let cursor = desktop.cursor();
+        let cursor = if self.pet.brain.act == brain::Action::Hang {
+            desktop.cursor_position()
+        } else {
+            desktop.cursor()
+        };
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
         desktop.route(&self.pane.window, hit)?;
         if let Some(pos) = cursor {
             self.move_pointer(pos, t);
-        } else {
-            if self.pet.brain.pointer.is_some() {
-                self.touch.cancel(&mut self.pet, t);
-            }
+        } else if self.pet.brain.pointer.is_some() {
+            self.touch.cancel(&mut self.pet, t);
         }
         Ok(())
     }
@@ -413,21 +452,51 @@ impl Stage {
         let Some(desktop) = &mut self.desktop else {
             return Ok(());
         };
-        desktop.refresh(&self.pane.window, now);
+        let window = &self.pane.window;
         let fullscreen = desktop.fullscreen;
-        if desktop.scan(now, self.pet.brain.tracking_window()) {
-            if !desktop.fullscreen {
-                desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+        let old_density = desktop.pixels_per_unit();
+        let mut moved = desktop.refresh(window, now);
+        let mut hand = None;
+        if matches!(
+            self.pet.brain.act,
+            brain::Action::Hold | brain::Action::Hang
+        ) && self.touch.accepts_mouse(self.start.elapsed().as_secs_f32())
+            && let Some(pos) = desktop.cursor_position()
+        {
+            hand = desktop.follow(window, now, pos);
+            moved |= hand.is_some();
+            if moved {
+                desktop.carried = desktop.pressed;
+                hand = Some(hand.unwrap_or(pos));
             }
-            if fullscreen != desktop.fullscreen {
-                (desktop.pressed, desktop.carried) = (false, false);
-                desktop.route(&self.pane.window, false)?;
-                self.touch
-                    .cancel(&mut self.pet, self.start.elapsed().as_secs_f32());
-                self.sync_audio();
-                self.last = now;
-                self.pane.window.request_redraw();
-            }
+        }
+        let changed = desktop.scan(now, self.pet.brain.tracking_window());
+        if changed
+            && !moved
+            && !desktop.fullscreen
+            && let Some(pos) = desktop.contact(&self.pet.brain, &self.view)
+            && desktop.follow(window, now, pos).is_some()
+        {
+            desktop.scan(now, true);
+            moved = true;
+        }
+        if fullscreen != desktop.fullscreen {
+            (desktop.pressed, desktop.carried) = (false, false);
+            desktop.route(window, false)?;
+            self.touch
+                .cancel(&mut self.pet, self.start.elapsed().as_secs_f32());
+            self.last = now;
+            window.request_redraw();
+        }
+        if moved {
+            let ratio = desktop.pixels_per_unit() / old_density;
+            self.pane.resize(&self.renderer.d);
+            self.reframe(ratio, hand);
+        } else if changed && !desktop.fullscreen {
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+        }
+        if fullscreen != self.fullscreen() {
+            self.sync_audio();
         }
         Ok(())
     }
@@ -514,8 +583,13 @@ impl Stage {
                 &scene,
             );
         } else {
+            // Keep the scissor inside the surface during asynchronous X11 resizes.
+            let view = View {
+                size: self.pane.size(),
+                ..self.view
+            };
             self.renderer
-                .paint(&mut enc, &target, &self.view, &self.pet.drawing);
+                .paint(&mut enc, &target, &view, &self.pet.drawing);
         }
         self.renderer.q.submit([enc.finish()]);
         frame.present();
@@ -563,6 +637,20 @@ impl Stage {
         {
             return Ok(());
         }
+        // A quick drag can cross a seam and end between two animation ticks.
+        // Move the hand into the new view before giving gravity the release.
+        if self.pet.brain.act == brain::Action::Hold
+            && matches!(
+                event,
+                WindowEvent::MouseInput {
+                    button: MouseButton::Left,
+                    state: ElementState::Released,
+                    ..
+                }
+            )
+        {
+            self.update_windows(Instant::now())?;
+        }
         if let Some(desktop) = &mut self.desktop {
             // The hand is followed directly until it lets go of her.
             if desktop.carried
@@ -571,6 +659,7 @@ impl Stage {
                     WindowEvent::CursorMoved { .. }
                         | WindowEvent::MouseInput { .. }
                         | WindowEvent::Focused(_)
+                        | WindowEvent::Occluded(true)
                         | WindowEvent::Touch(_)
                 )
             {
@@ -593,7 +682,16 @@ impl Stage {
             }
         }
         match event {
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => {
+                if let Some(desktop) = &self.desktop {
+                    let _ = inner_size_writer.request_inner_size(desktop.size());
+                }
+                self.resize();
+            }
+            WindowEvent::Resized(_) => self.resize(),
             WindowEvent::Occluded(hide) => {
                 self.hidden = hide;
                 self.sync_audio();
@@ -649,9 +747,27 @@ impl Stage {
         Ok(())
     }
 }
+// Resizing around the pointer preserves a grip, including gesture history.
+// Otherwise preserve the feet. A window contact is updated by set_ledges.
+fn reposition(pet: &mut Pet, old: &View, new: &View, ratio: f32, hand: Option<Vec2>) {
+    if matches!(pet.brain.act, brain::Action::Hold | brain::Action::Hang)
+        && let Some(q) = pet.brain.pointer
+    {
+        let at = hand.unwrap_or_else(|| old.screen(q));
+        pet.relocate(new.world(at) - q);
+    } else {
+        pet.brain.resize_floor(ratio);
+    }
+}
+
 /// Her view of a window and how far she can go in it. Beside a waiting
 /// desktop, the window is the tutorial's and shows her at her desktop size.
-fn stage(pane: &Pane, desktop: bool, waiting: Option<&(Pane, Desktop)>) -> (View, Vec2) {
+fn stage(
+    pane: &Pane,
+    desktop: Option<&Desktop>,
+    waiting: Option<&(Pane, Desktop)>,
+    zoom: f32,
+) -> (View, Vec2) {
     let ([w, h], dpi) = (pane.size(), pane.dpi());
     if let Some((home, _)) = waiting {
         let card = Card::new([w, h], dpi);
@@ -660,17 +776,15 @@ fn stage(pane: &Pane, desktop: bool, waiting: Option<&(Pane, Desktop)>) -> (View
         let limits = card.limits(&view);
         return (view, limits);
     }
-    let view = if desktop {
-        desktop::view(w, h, dpi, 1.)
-    } else {
-        View::new(w, h, 1.)
-    };
+    let view = desktop.map_or_else(|| View::new(w, h, zoom), |d| d.view(zoom));
     let limits = view.limits();
     (view, limits)
 }
 struct App {
     stage: Option<Stage>,
     tray: Option<Tray>,
+    panel: Option<SizePanel>,
+    save_size: Option<Instant>,
     settings: Settings,
     proxy: Proxy,
     error: Option<anyhow::Error>,
@@ -681,10 +795,18 @@ impl App {
         if let Some(stage) = &self.stage
             && stage.settings != self.settings
         {
-            self.settings = stage.settings;
-            if let Some(tray) = &self.tray {
-                tray.set_sound(self.settings.sound);
+            if stage.settings.sound != self.settings.sound
+                && let Some(tray) = &self.tray
+            {
+                tray.set_sound(stage.settings.sound);
             }
+            if stage.settings.size_percent != self.settings.size_percent {
+                self.save_size = Some(Instant::now() + Duration::from_millis(300));
+                if let Some(panel) = &self.panel {
+                    panel.window().request_redraw();
+                }
+            }
+            self.settings = stage.settings;
         }
     }
 }
@@ -696,6 +818,24 @@ impl ApplicationHandler<Command> for App {
                     stage.toggle_sound();
                 }
                 self.sync_tray();
+            }
+            Command::AdjustSize => {
+                let Some(stage) = &self.stage else { return };
+                if self.panel.is_none() {
+                    match SizePanel::new(
+                        el,
+                        &stage.instance,
+                        &stage.adapter,
+                        &stage.renderer,
+                        Language::system(),
+                    ) {
+                        Ok(panel) => self.panel = Some(panel),
+                        Err(e) => eprintln!("Could not open size controls: {e}"),
+                    }
+                }
+                if let Some(panel) = &self.panel {
+                    panel.show();
+                }
             }
             Command::Quit => el.exit(),
         }
@@ -724,9 +864,8 @@ impl ApplicationHandler<Command> for App {
                     .with_taskbar_icon(Icon::from_resource(1, Some((64, 64).into())).ok())
             };
             let (window, lesson) = if let Some(d) = &desktop {
-                let dpi = el.primary_monitor().map_or(1., |m| m.scale_factor());
                 let home = d.attributes(attributes.clone()).with_visible(!tutorial);
-                let lesson = d.lesson(attributes, guide::SIZE, dpi);
+                let lesson = d.lesson(attributes, guide::SIZE);
                 let home = el.create_window(home)?;
                 #[cfg(windows)]
                 desktop::brand(&home);
@@ -780,6 +919,23 @@ impl ApplicationHandler<Command> for App {
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let (Some(panel), Some(stage)) = (&mut self.panel, &mut self.stage)
+            && panel.window().id() == id
+        {
+            match panel.handle(event, &stage.renderer, stage.settings.size_percent) {
+                Ok(Response::Change(percent)) => {
+                    stage.set_size(percent);
+                    self.sync_tray();
+                }
+                Ok(Response::Close) => self.panel = None,
+                Ok(Response::None) => {}
+                Err(e) => {
+                    self.panel = None;
+                    eprintln!("Could not update size controls: {e}");
+                }
+            }
+            return;
+        }
         // A desktop window still waiting, or a tutorial already over.
         if self
             .stage
@@ -792,6 +948,16 @@ impl ApplicationHandler<Command> for App {
             el.exit();
             return;
         }
+        // Windowed sessions may have no system tray.
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && event.state.is_pressed()
+            && !event.repeat
+            && (event.physical_key == KeyCode::KeyS
+                || matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("s")))
+        {
+            self.user_event(el, Command::AdjustSize);
+            return;
+        }
         if let Some(s) = &mut self.stage {
             let result = s.handle(event);
             if let Err(e) = result {
@@ -801,25 +967,42 @@ impl ApplicationHandler<Command> for App {
             self.sync_tray();
         }
     }
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if self.save_size.is_some() {
+            self.settings.save();
+        }
+    }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if el.exiting() {
             return;
         }
+        let now = Instant::now();
+        // Don't write a file for every mouse sample while dragging the slider.
+        if self.save_size.is_some_and(|when| now >= when) {
+            self.settings.save();
+            self.save_size = None;
+        }
+        let mut wake = self.save_size;
         if let Some(s) = &mut self.stage {
-            if s.hidden {
-                el.set_control_flow(ControlFlow::Wait);
-            } else {
-                let now = Instant::now();
-                if now >= s.next
-                    && let Err(e) = s.update(now)
-                {
+            if now >= s.next {
+                let result = if s.hidden {
+                    // An unplugged display may leave its overlay occluded.
+                    s.next = now + Duration::from_secs(1);
+                    s.update_windows(now)
+                } else {
+                    s.update(now)
+                };
+                if let Err(e) = result {
                     self.error = Some(e);
                     el.exit();
                     return;
                 }
-                el.set_control_flow(ControlFlow::WaitUntil(s.next));
+            }
+            if !s.hidden || s.desktop.is_some() {
+                wake = Some(wake.map_or(s.next, |t| t.min(s.next)));
             }
         }
+        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 fn main() -> Result<()> {
@@ -848,6 +1031,8 @@ fn main() -> Result<()> {
     let mut app = App {
         stage: None,
         tray: None,
+        panel: None,
+        save_size: None,
         settings,
         proxy: event_loop.create_proxy(),
         error: None,

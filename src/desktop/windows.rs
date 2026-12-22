@@ -58,8 +58,6 @@ const GCLP_HICON: i32 = -14;
 const IMAGE_ICON: u32 = 1;
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 const DWMWA_CLOAKED: u32 = 14;
-const MONITOR_DEFAULTTONULL: u32 = 0;
-const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -90,8 +88,6 @@ unsafe extern "system" {
     fn IsWindowVisible(window: Hwnd) -> i32;
     fn IsIconic(window: Hwnd) -> i32;
     fn IsZoomed(window: Hwnd) -> i32;
-    fn MonitorFromWindow(window: Hwnd, flags: u32) -> *mut core::ffi::c_void;
-    fn MonitorFromPoint(point: Point, flags: u32) -> *mut core::ffi::c_void;
     fn EnumWindows(
         callback: Option<unsafe extern "system" fn(Hwnd, isize) -> i32>,
         data: isize,
@@ -142,6 +138,9 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     (width > 0 && height > 0).then_some(WorkArea {
         origin: PhysicalPosition::new(info.work.left, info.work.top),
         size: PhysicalSize::new(width, height),
+        scale: monitor.scale_factor(),
+        screen_origin: monitor.position(),
+        screen_size: monitor.size(),
     })
 }
 
@@ -190,7 +189,6 @@ pub(super) fn path(to: PhysicalPosition<i32>) -> Vec<(PhysicalPosition<i32>, f32
 
 struct WindowEnumeration<'a> {
     area: &'a WorkArea,
-    monitor: Hwnd,
     items: Vec<WindowRect>,
 }
 
@@ -267,28 +265,22 @@ unsafe extern "system" fn enumerate_window(window: Hwnd, data: isize) -> i32 {
         return 1;
     }
 
-    if unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) } != state.monitor {
-        return 1;
-    }
+    // A straddling window can support her on either screen. Keep the
+    // complete frame, including its original left edge, on both.
     let Some(rect) = frame_bounds(window) else {
         return 1;
     };
 
-    let mut monitor = MonitorInfo {
-        size: size_of::<MonitorInfo>() as u32,
-        ..Default::default()
-    };
-    if unsafe { GetMonitorInfoW(state.monitor, &mut monitor) } == 0 {
-        return 1;
-    }
     // A maximized window usually ends at the work area. A real fullscreen
     // window covers the monitor, and IsZoomed keeps ordinary maximized apps
     // from being mistaken for fullscreen when the taskbar autohides.
+    let origin = state.area.screen_origin;
+    let size = state.area.screen_size;
     let fullscreen = unsafe { IsZoomed(window) } == 0
-        && rect.left <= monitor.monitor.left
-        && rect.top <= monitor.monitor.top
-        && rect.right >= monitor.monitor.right
-        && rect.bottom >= monitor.monitor.bottom;
+        && rect.left <= origin.x
+        && rect.top <= origin.y
+        && rect.right >= origin.x + size.width as i32
+        && rect.bottom >= origin.y + size.height as i32;
     // Frameless apps commonly use WS_POPUP. Keep them landable and reject the
     // stock dialog class, whose transient top edge is only an occluder.
     let platform = fullscreen || !class_is(&class, "#32770");
@@ -304,20 +296,11 @@ unsafe extern "system" fn enumerate_window(window: Hwnd, data: isize) -> i32 {
     1
 }
 
-/// Enumerate visible top-level windows on this monitor in front-to-back order.
+/// Enumerate visible top-level windows in front-to-back order.
 /// Coordinates are physical pixels in the transparent overlay's space.
 pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
-    let center = Point {
-        x: area.origin.x + i32::try_from(area.size.width / 2).ok()?,
-        y: area.origin.y + i32::try_from(area.size.height / 2).ok()?,
-    };
-    let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_null() {
-        return None;
-    }
     let mut state = WindowEnumeration {
         area,
-        monitor,
         items: vec![],
     };
     (unsafe {

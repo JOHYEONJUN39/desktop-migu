@@ -258,6 +258,9 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     let fallback = WorkArea {
         origin: monitor_origin,
         size: monitor_size,
+        scale: monitor.scale_factor(),
+        screen_origin: monitor_origin,
+        screen_size: monitor_size,
     };
     (monitor_size.width > 0 && monitor_size.height > 0).then(|| {
         with_connection(|connection| {
@@ -282,6 +285,7 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 (Some(width), Some(height)) if width > 0 && height > 0 => WorkArea {
                     origin: PhysicalPosition::new(left, top),
                     size: PhysicalSize::new(width, height),
+                    ..fallback
                 },
                 _ => fallback,
             }
@@ -372,13 +376,7 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
             else {
                 continue;
             };
-            if right <= 0.
-                || bottom <= 0.
-                || left >= area.size.width as f32
-                || top >= area.size.height as f32
-            {
-                continue;
-            }
+            // Keep off-screen frames so a supporting window can cross displays.
             let fullscreen = connection.state_has(window, states, fullscreen_state);
             let types = connection.cardinals(window, window_type);
             let platform = fullscreen || types.is_empty() || types.contains(&normal);

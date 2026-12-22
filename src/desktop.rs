@@ -8,8 +8,9 @@ use crate::{
 use glam::Vec2;
 use std::time::{Duration, Instant};
 use winit::{
-    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size},
     event_loop::ActiveEventLoop,
+    monitor::MonitorHandle,
     window::{Window, WindowAttributes, WindowButtons, WindowLevel},
 };
 
@@ -30,24 +31,96 @@ use linux as platform;
 struct WorkArea {
     origin: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
-    #[cfg(target_os = "macos")]
+    screen_origin: PhysicalPosition<i32>,
     screen_size: PhysicalSize<u32>,
     #[cfg(target_os = "macos")]
     top: f64,
-    #[cfg(target_os = "macos")]
     scale: f64,
 }
 
+// Windows and X11 share one physical pixel grid. AppKit shares points, and
+// winit expresses each origin in the backing pixels of its own screen.
+fn pixels_per_unit(scale: f64) -> f32 {
+    if cfg!(target_os = "macos") {
+        scale as f32
+    } else {
+        1.
+    }
+}
+
+fn offset(origin: PhysicalPosition<i32>) -> Vec2 {
+    Vec2::new(origin.x as f32, origin.y as f32)
+}
+
+impl WorkArea {
+    fn convert(self, p: Vec2, from: PhysicalPosition<i32>, scale: f64) -> Vec2 {
+        (p + offset(from)) * (pixels_per_unit(self.scale) / pixels_per_unit(scale))
+            - offset(self.origin)
+    }
+
+    fn on_screen(self, p: Vec2) -> bool {
+        let q = p + offset(self.origin) - offset(self.screen_origin);
+        q.min_element() >= 0.
+            && q.x < self.screen_size.width as f32
+            && q.y < self.screen_size.height as f32
+    }
+
+    fn crossing(self, p: Vec2, target: Self) -> Option<Vec2> {
+        let at = target.convert(p, self.origin, self.scale);
+        (!self.on_screen(p) && target.on_screen(at)).then_some(at)
+    }
+
+    // On macOS a physical request is interpreted at the *old* window's DPI.
+    fn geometry(self) -> (Position, Size) {
+        if cfg!(target_os = "macos") {
+            (
+                self.origin.to_logical::<f64>(self.scale).into(),
+                self.size.to_logical::<f64>(self.scale).into(),
+            )
+        } else {
+            (self.origin.into(), self.size.into())
+        }
+    }
+}
+
+fn displays(
+    monitors: impl Iterator<Item = MonitorHandle>,
+    previous: Option<&MonitorHandle>,
+    primary: Option<MonitorHandle>,
+) -> Vec<(MonitorHandle, WorkArea)> {
+    let mut screens: Vec<_> = monitors
+        .filter_map(|m| {
+            let area = platform::work_area(&m)?;
+            (area.size.width > 0 && area.size.height > 0).then_some((m, area))
+        })
+        .collect();
+    keep_active(&mut screens, previous, primary.as_ref());
+    screens
+}
+
+// Keep the same physical monitor when the primary display or order changes.
+fn keep_active<M: PartialEq>(
+    screens: &mut [(M, WorkArea)],
+    previous: Option<&M>,
+    primary: Option<&M>,
+) {
+    let find = |m: &M| screens.iter().position(|(handle, _)| handle == m);
+    if let Some(i) = previous.and_then(find).or_else(|| primary.and_then(find)) {
+        screens.swap(0, i);
+    }
+}
+
 pub struct Desktop {
-    area: WorkArea,
+    // The active screen is always first. Only it needs a native overlay.
+    screens: Vec<(MonitorHandle, WorkArea)>,
     next_layout: Instant,
     next_windows: Instant,
     windows: Vec<WindowRect>,
     pub fullscreen: bool,
     interactive: bool,
     pub pressed: bool,
-    // The button went down in the tutorial window. Its release may never
-    // reach this one, so ask the system about it instead.
+    // After changing windows or monitors, the original release may never
+    // reach this surface. Ask the system about the button until it is up.
     pub carried: bool,
 }
 
@@ -105,9 +178,10 @@ impl Desktop {
         if !requested() {
             return None;
         }
-        let area = platform::work_area(&el.primary_monitor()?)?;
+        let screens = displays(el.available_monitors(), None, el.primary_monitor());
+        screens.first()?;
         Some(Self {
-            area,
+            screens,
             next_layout: Instant::now() + Duration::from_secs(1),
             next_windows: Instant::now(),
             windows: Vec::new(),
@@ -118,10 +192,28 @@ impl Desktop {
         })
     }
 
+    fn area(&self) -> WorkArea {
+        self.screens[0].1
+    }
+
+    pub fn size(&self) -> PhysicalSize<u32> {
+        self.area().size
+    }
+
+    pub fn pixels_per_unit(&self) -> f32 {
+        pixels_per_unit(self.area().scale)
+    }
+
+    pub fn view(&self, zoom: f32) -> View {
+        let area = self.area();
+        view(area.size.width, area.size.height, area.scale as f32, zoom)
+    }
+
     pub fn attributes(&self, attrs: WindowAttributes) -> WindowAttributes {
+        let (position, size) = self.area().geometry();
         platform::attributes(attrs)
-            .with_position(self.area.origin)
-            .with_inner_size(self.area.size)
+            .with_position(position)
+            .with_inner_size(size)
             .with_resizable(false)
             .with_decorations(false)
             .with_transparent(true)
@@ -130,9 +222,10 @@ impl Desktop {
     }
 
     /// The tutorial opens in an ordinary window, with the system's own frame.
-    pub fn lesson(&self, attrs: WindowAttributes, size: Vec2, dpi: f64) -> WindowAttributes {
-        let area: LogicalSize<f64> = self.area.size.to_logical(dpi);
-        let corner: LogicalPosition<f64> = self.area.origin.to_logical(dpi);
+    pub fn lesson(&self, attrs: WindowAttributes, size: Vec2) -> WindowAttributes {
+        let dpi = self.area().scale;
+        let area: LogicalSize<f64> = self.area().size.to_logical(dpi);
+        let corner: LogicalPosition<f64> = self.area().origin.to_logical(dpi);
         // Leave room for the title bar on a small screen.
         let w = f64::from(size.x).min(area.width - 16.);
         let h = f64::from(size.y).min(area.height - 48.);
@@ -154,27 +247,26 @@ impl Desktop {
     }
 
     /// A point of another window, in the pixels of this one.
-    pub fn locate(&self, window: &Window, p: Vec2, dpi: f64) -> Option<Vec2> {
-        if window.scale_factor() != dpi {
-            // Pixels of two displays don't compare. She is in the hand.
-            return platform::cursor(&self.area);
-        }
-        let corner = window.inner_position().ok()?;
-        let area = self.area.origin;
-        Some(p + Vec2::new((corner.x - area.x) as f32, (corner.y - area.y) as f32))
+    pub fn locate(&self, window: &Window, p: Vec2) -> Option<Vec2> {
+        Some(
+            self.area()
+                .convert(p, window.inner_position().ok()?, window.scale_factor()),
+        )
     }
 
-    /// The cursor in the pixels of another window on this display.
+    /// The cursor in the tutorial window, even when it moved to another screen.
     pub fn cursor_in(&self, window: &Window) -> Option<Vec2> {
-        let cursor = platform::cursor(&self.area)?;
-        let corner = window.inner_position().ok()?;
-        let area = self.area.origin;
-        Some(cursor - Vec2::new((corner.x - area.x) as f32, (corner.y - area.y) as f32))
+        let area = self.area();
+        let global = platform::cursor(&area)? + offset(area.origin);
+        Some(
+            global * (pixels_per_unit(window.scale_factor()) / self.pixels_per_unit())
+                - offset(window.inner_position().ok()?),
+        )
     }
 
     /// Where the hand carrying her is, and whether it still holds on.
     pub fn hand(&self) -> (Option<Vec2>, bool) {
-        (platform::cursor(&self.area), platform::button())
+        (platform::cursor(&self.area()), platform::button())
     }
 
     /// Leave the Dock once the menu bar icon is the only way back.
@@ -183,23 +275,72 @@ impl Desktop {
         macos::leave_dock();
     }
 
-    // Follow changes to the menu bar, Dock, taskbar or primary display.
-    pub fn refresh(&mut self, window: &Window, now: Instant) {
-        if now < self.next_layout || self.pressed {
-            return;
+    fn align(&self, window: &Window) {
+        let (position, size) = self.area().geometry();
+        window.set_outer_position(position);
+        let _ = window.request_inner_size(size);
+    }
+
+    fn place(&mut self, window: &Window, now: Instant) {
+        self.align(window);
+        self.next_windows = now;
+        self.windows.clear();
+        self.fullscreen = false;
+    }
+
+    // Re-enumerate even during a drag, including unplugging the active display.
+    pub fn refresh(&mut self, window: &Window, now: Instant) -> bool {
+        if now < self.next_layout {
+            return false;
         }
         self.next_layout = now + Duration::from_secs(1);
-        if let Some(area) = window
-            .primary_monitor()
-            .as_ref()
-            .and_then(platform::work_area)
-            && area != self.area
-        {
-            self.area = area;
-            self.next_windows = now;
-            window.set_outer_position(area.origin);
-            let _ = window.request_inner_size(area.size);
+        let screens = displays(
+            window.available_monitors(),
+            Some(&self.screens[0].0),
+            window.primary_monitor(),
+        );
+        if screens.is_empty() {
+            return false;
         }
+        let changed = screens[0] != self.screens[0];
+        self.screens = screens;
+        if changed {
+            self.place(window, now);
+        } else if window.inner_size() != self.size()
+            || window
+                .inner_position()
+                .is_ok_and(|p| p != self.area().origin)
+        {
+            // The window manager can apply its own suggested rectangle after
+            // our move, especially on a change of DPI.
+            self.align(window);
+        }
+        changed
+    }
+
+    // A point in this overlay can be outside it. During a drag use the entire
+    // display, so crossing a menu bar or a taskbar doesn't break the grip.
+    pub fn follow(&mut self, window: &Window, now: Instant, p: Vec2) -> Option<Vec2> {
+        let from = self.area();
+        let (i, at) = self
+            .screens
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(i, (_, area))| Some((i, from.crossing(p, *area)?)))?;
+        self.screens.swap(0, i);
+        self.place(window, now);
+        Some(at)
+    }
+
+    pub fn cursor_position(&self) -> Option<Vec2> {
+        platform::cursor(&self.area())
+    }
+
+    pub fn contact(&self, brain: &crate::brain::Brain, view: &View) -> Option<Vec2> {
+        let (id, distance) = brain.window_contact()?;
+        let frame = self.windows.iter().find(|w| w.id == id && w.platform)?;
+        Some(Vec2::new(frame.left + distance * view.scale, frame.top))
     }
 
     // Track a supporting window at the drawing rate. Poll less often while
@@ -219,11 +360,10 @@ impl Desktop {
             return false;
         }
         self.next_windows = now + interval;
-        let Some(windows) = platform::windows(&self.area) else {
+        let Some(windows) = platform::windows(&self.area()) else {
             return false;
         };
-        let fullscreen =
-            ledges::fullscreen(&windows, [self.area.size.width, self.area.size.height]);
+        let fullscreen = ledges::fullscreen(&windows, [self.size().width, self.size().height]);
         let changed = self.windows != windows || fullscreen != self.fullscreen;
         self.windows = windows;
         self.fullscreen = fullscreen;
@@ -236,8 +376,8 @@ impl Desktop {
     }
 
     pub fn cursor(&self) -> Option<Vec2> {
-        let p = platform::cursor(&self.area)?;
-        let size = self.area.size;
+        let p = self.cursor_position()?;
+        let size = self.size();
         (p.x >= 0. && p.y >= 0. && p.x < size.width as f32 && p.y < size.height as f32).then_some(p)
     }
 
@@ -298,5 +438,78 @@ mod platform {
     }
     pub(super) fn attributes(attrs: WindowAttributes) -> WindowAttributes {
         attrs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(x: i32, y: i32, width: u32, height: u32, scale: f64) -> WorkArea {
+        let origin = PhysicalPosition::new(x, y);
+        let size = PhysicalSize::new(width, height);
+        WorkArea {
+            origin,
+            size,
+            screen_origin: origin,
+            screen_size: size,
+            scale,
+            #[cfg(target_os = "macos")]
+            top: 0.,
+        }
+    }
+
+    #[test]
+    fn crossing_uses_each_displays_pixels_and_ignores_gaps() {
+        let main = screen(0, 0, 2880, 1800, 2.);
+        let mut left = screen(-1920, -400, 1920, 1080, 1.);
+        left.origin.y += 24;
+        left.size.height -= 24;
+        let factor = pixels_per_unit(main.scale);
+        let p = Vec2::new(-100., 270.) * factor;
+        let q = main.crossing(p, left).unwrap();
+        assert_eq!(q, Vec2::new(1820., 646.));
+        assert_eq!(main.convert(q, left.origin, left.scale), p);
+        assert!(
+            main.crossing(Vec2::new(-10., 690.) * factor, left)
+                .is_none()
+        );
+        // A panel is outside the work area, but still belongs to the display.
+        let bar = Vec2::new(-20., -390.) * factor;
+        assert_eq!(main.crossing(bar, left), Some(Vec2::new(1900., -14.)));
+        assert_eq!(
+            left.crossing(Vec2::new(1920., 376.), main),
+            Some(Vec2::ZERO)
+        );
+        let above = screen(0, -900, 1600, 900, 1.);
+        assert_eq!(
+            main.crossing(Vec2::new(5., -1.) * factor, above),
+            Some(Vec2::new(5., 899.))
+        );
+        assert!(main.crossing(Vec2::ZERO, above).is_none());
+        let right = screen((2880. / factor) as i32, 100, 1200, 900, 1.);
+        let below = screen(100, (1800. / factor) as i32, 1200, 900, 1.);
+        let at = Vec2::new(160., 115.) * factor;
+        assert_eq!(
+            main.crossing(at + Vec2::X * 2880., right),
+            Some(Vec2::new(160., 15.))
+        );
+        assert_eq!(
+            main.crossing(at + Vec2::Y * 1800., below),
+            Some(Vec2::new(60., 115.))
+        );
+    }
+
+    #[test]
+    fn reordering_and_unplugging_prefer_the_current_then_primary_screen() {
+        let area = screen(0, 0, 1200, 800, 1.);
+        let mut screens = [(1, area), (2, area), (3, area)];
+        keep_active(&mut screens, Some(&3), Some(&2));
+        assert_eq!(screens[0].0, 3);
+        keep_active(&mut screens, Some(&4), Some(&2));
+        assert_eq!(screens[0].0, 2);
+        keep_active(&mut screens, None, None);
+        assert_eq!(screens[0].0, 2);
+        keep_active(&mut [], Some(&4), None);
     }
 }

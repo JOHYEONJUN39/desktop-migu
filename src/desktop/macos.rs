@@ -6,13 +6,14 @@
 //! are involved.
 use super::{WindowRect, WorkArea};
 use glam::Vec2;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
 use objc2_foundation::MainThreadMarker;
 use std::ffi::c_void;
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     monitor::MonitorHandle,
-    platform::macos::WindowAttributesExtMacOS,
+    platform::macos::{MonitorHandleExtMacOS, WindowAttributesExtMacOS},
     window::WindowAttributes,
 };
 
@@ -135,11 +136,13 @@ unsafe fn window_from_dictionary(
 /// Returns normal application windows from front to back.  A list rather than
 /// a snapshot is deliberate: the desktop layer polls this while windows move.
 pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+    let left = (area.screen_origin.x - area.origin.x) as f32;
+    let top = (area.screen_origin.y - area.origin.y) as f32;
     let frame = (
-        -area.origin.x as f32,
-        -area.origin.y as f32,
-        area.screen_size.width as f32 - area.origin.x as f32,
-        area.screen_size.height as f32 - area.origin.y as f32,
+        left,
+        top,
+        left + area.screen_size.width as f32,
+        top + area.screen_size.height as f32,
     );
     // SAFETY: Core Graphics returns a retained CFArray. All values borrowed
     // from it remain valid until the final CFRelease below.
@@ -164,26 +167,72 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
     Some(out)
 }
 
-fn primary_work_area() -> Option<WorkArea> {
-    let screens = NSScreen::screens(MainThreadMarker::new()?);
-    let screen = screens.first()?;
+/// AppKit counts upward from the main screen's bottom edge. Winit and Core
+/// Graphics count downward from its top edge. Keep every monitor in its own
+/// pixel grid, which is important when a Retina screen sits beside a 1x one.
+fn work_area_for_screen(screen: &NSScreen, main_top: f64) -> WorkArea {
     let frame = screen.frame();
     let work = screen.visibleFrame();
     let scale = screen.backingScaleFactor();
-    let top = work.origin.y + work.size.height;
-    let origin = LogicalPosition::new(work.origin.x, frame.size.height - top);
-    let size = LogicalSize::new(work.size.width, work.size.height);
-    Some(WorkArea {
-        origin: origin.to_physical(scale),
-        size: size.to_physical(scale),
-        screen_size: LogicalSize::new(frame.size.width, frame.size.height).to_physical(scale),
-        top,
+    let (screen_origin, screen_size) = physical_rect(
+        frame.origin.x,
+        frame.origin.y,
+        frame.size.width,
+        frame.size.height,
+        main_top,
         scale,
-    })
+    );
+    let (origin, size) = physical_rect(
+        work.origin.x,
+        work.origin.y,
+        work.size.width,
+        work.size.height,
+        main_top,
+        scale,
+    );
+    WorkArea {
+        origin,
+        size,
+        screen_origin,
+        screen_size,
+        // Mouse positions still arrive in AppKit's global point grid.
+        top: work.origin.y + work.size.height,
+        scale,
+    }
 }
 
-pub(super) fn work_area(_: &MonitorHandle) -> Option<WorkArea> {
-    primary_work_area()
+fn physical_rect(
+    left: f64,
+    bottom: f64,
+    width: f64,
+    height: f64,
+    main_top: f64,
+    scale: f64,
+) -> (
+    winit::dpi::PhysicalPosition<i32>,
+    winit::dpi::PhysicalSize<u32>,
+) {
+    let top = main_top - (bottom + height);
+    (
+        LogicalPosition::new(left, top).to_physical(scale),
+        LogicalSize::new(width, height).to_physical(scale),
+    )
+}
+
+pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+    let mtm = MainThreadMarker::new()?;
+    // Core Graphics global coordinates remain anchored to the first screen in
+    // this stable ordered collection.
+    let screens = NSScreen::screens(mtm);
+    let main_frame = screens.first()?.frame();
+    let main_top = main_frame.origin.y + main_frame.size.height;
+    // Use winit's pointer only for identity. If the screen disappeared
+    // between enumerations, pick it up on the next layout refresh.
+    let target = monitor.ns_screen()?.cast_const();
+    let screen = screens
+        .into_iter()
+        .find(|s| Retained::as_ptr(s).cast::<c_void>() == target)?;
+    Some(work_area_for_screen(&screen, main_top))
 }
 
 pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
@@ -226,6 +275,7 @@ mod tests {
         let area = WorkArea {
             origin: winit::dpi::PhysicalPosition::new(0, 0),
             size,
+            screen_origin: winit::dpi::PhysicalPosition::new(0, 0),
             screen_size: size,
             top: 1080.,
             scale: 1.,
@@ -236,5 +286,20 @@ mod tests {
             assert!(window.left.is_finite() && window.top.is_finite());
             assert!(window.right > window.left && window.bottom > window.top);
         }
+    }
+
+    #[test]
+    fn appkit_frames_keep_each_monitor_in_its_own_pixel_grid() {
+        // A 1x display sits left and above the Retina main display. AppKit
+        // describes both from the bottom-left of the main display.
+        let (origin, size) = physical_rect(-1600., 900., 1600., 900., 1080., 1.);
+        assert_eq!(origin, winit::dpi::PhysicalPosition::new(-1600, -720));
+        assert_eq!(size, winit::dpi::PhysicalSize::new(1600, 900));
+
+        // The Dock trims 48 points from a Retina main screen, which becomes
+        // 96 pixels without changing the screen's global origin.
+        let (origin, size) = physical_rect(0., 48., 1440., 852., 900., 2.);
+        assert_eq!(origin, winit::dpi::PhysicalPosition::new(0, 0));
+        assert_eq!(size, winit::dpi::PhysicalSize::new(2880, 1704));
     }
 }

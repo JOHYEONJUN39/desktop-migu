@@ -3189,3 +3189,150 @@ fn a_settled_pet_reacts_without_getting_up() {
         assert!(seen.contains(act), "{act} is missing from {seen:?}");
     }
 }
+
+#[test]
+fn sitting_across_a_display_seam_keeps_the_unclipped_window_offset() {
+    let left = desktop::view(1440, 900, 1., 1.);
+    let right = desktop::view(2560, 1600, 2., 1.);
+    let mut brain = brain::Brain::new(12, left.limits());
+    let frame = |left: f32, scale: f32| ledges::WindowRect {
+        id: 13,
+        left,
+        right: left + 520. * scale,
+        top: 430. * scale,
+        bottom: 810. * scale,
+        platform: true,
+        fullscreen: false,
+    };
+    let start = left.world(Vec2::new(1100., 430.));
+    brain.set_ledges(ledges::visible(&[frame(900., 1.)], &left), 1.);
+    assert!(brain.catch_ledge(start + Vec2::Y, start - Vec2::Y));
+    for x in [1020., 1130., 1200., 1239.] {
+        brain.set_ledges(ledges::visible(&[frame(x, 1.)], &left), 1.);
+        let (id, d) = brain.window_contact().unwrap();
+        assert_eq!(id, 13);
+        assert!((d * left.scale - 200.).abs() < 0.001);
+        assert!(brain.x <= brain.edge() + 1e-5);
+    }
+    // Move across the seam, then away from it. The same physical point on
+    // the window becomes reachable again, even after a change of scale.
+    brain.limits = right.limits();
+    for (i, x) in [-198., -120., 50., 230.].into_iter().enumerate() {
+        let ratio = if i == 0 { left.scale / right.scale } else { 1. };
+        brain.set_ledges(ledges::visible(&[frame(x, 2.)], &right), ratio);
+        assert_eq!(brain.act, Land);
+        assert!((brain.window_contact().unwrap().1 * right.scale - 200.).abs() < 0.001);
+    }
+    let feet = right.screen(Vec2::new(brain.x, brain.floor()));
+    assert!(feet.distance(Vec2::new(430., 860.)) < 0.001);
+}
+
+#[test]
+fn resizing_and_moving_between_displays_preserves_a_live_grip_and_picking() {
+    let r = rig();
+    let mut view = desktop::view(1440, 900, 1., 1.);
+    let mut p = Pet::new(r, 123, view.limits());
+    let start = grab_tie(&mut p);
+    let q = start + Vec2::Y * 2.4;
+    p.moved(r, q, 0.17);
+    steps(&mut p, 6);
+    assert_eq!(p.brain.act, Hold);
+    let mut pixel = view.screen(q);
+    for (w, h, dpi, zoom, at) in [
+        (1440, 900, 1., 0.5, None),
+        (2560, 1800, 2., 1., Some(Vec2::new(1440., 820.))),
+        (2560, 1800, 2., 2., None),
+        (1920, 1080, 1.5, 1., Some(Vec2::new(540., 310.))),
+    ] {
+        let next = desktop::view(w, h, dpi, zoom);
+        p.brain.limits = next.limits();
+        reposition(&mut p, &view, &next, view.scale / next.scale, at);
+        p.pose(r);
+        pixel = at.unwrap_or(pixel);
+        let hand = next.world(pixel);
+        let hit = p.brain.hold.unwrap().position(r, &p.drawing.points);
+        let grip = p.drawing.screen_point(hit.truncate());
+        assert!(next.screen(grip).distance(pixel) < 0.1);
+        assert!(desktop::on_pet(&p.drawing, r, hand));
+        assert!(p.brain.pointer.unwrap().distance(hand) < 1e-4);
+        view = next;
+    }
+    p.button(r, false, 1.);
+    steps(&mut p, 20);
+    assert_eq!(p.brain.floor(), 0.);
+    check(&p);
+}
+
+#[test]
+fn resizing_preserves_floor_position_and_a_usable_window_ledge() {
+    let mut view = desktop::view(1600, 1000, 1., 1.);
+    let mut p = Pet::new(rig(), 123, view.limits());
+    let frame = ledges::WindowRect {
+        id: 1,
+        left: 450.,
+        top: 510.,
+        right: 1350.,
+        bottom: 850.,
+        platform: true,
+        fullscreen: false,
+    };
+    for seated in [false, true] {
+        p.brain.x = 150. / view.scale;
+        if seated {
+            p.brain.set_ledges(ledges::visible(&[frame], &view), 1.);
+            let at = view.world(Vec2::new(950., frame.top));
+            assert!(p.brain.catch_ledge(at + Vec2::Y, at - Vec2::Y));
+        }
+        for zoom in [0.5, 1.2, 2., 1.] {
+            let next = desktop::view(1600, 1000, 1., zoom);
+            let ratio = view.scale / next.scale;
+            p.brain.limits = next.limits();
+            reposition(&mut p, &view, &next, ratio, None);
+            p.brain.set_ledges(ledges::visible(&[frame], &next), ratio);
+            let expected = Vec2::new(950., if seated { frame.top } else { next.origin.y });
+            let feet = next.screen(Vec2::new(p.brain.x, p.brain.floor()));
+            assert!(feet.distance(expected) < 0.01, "{feet} vs {expected}");
+            view = next;
+        }
+    }
+}
+
+#[test]
+fn size_panel_draws_each_locale_at_the_ends_and_default_of_the_slider() -> Result<()> {
+    let size = size_panel::SIZE.map(|v| v * 2);
+    let layout = size_panel::Layout { size, dpi: 2. };
+    let [w, h] = size;
+    let mut camera = capture::Camera::new(rig(), w, h, 1.)?;
+    for language in Language::ALL {
+        let mut panel = Guide::new(
+            &camera.renderer.d,
+            wgpu::TextureFormat::Rgba8Unorm,
+            language,
+        );
+        for percent in [
+            settings::MIN_SIZE,
+            settings::DEFAULT_SIZE,
+            settings::MAX_SIZE,
+        ] {
+            let frame = camera.record(|renderer, encoder, target, _| {
+                panel.paint_size_panel(renderer, encoder, target, layout, percent, false);
+            })?;
+            let x = layout.thumb(percent) as u32;
+            let y = layout.track().2 as u32;
+            let i = (4 * (y * w + x)) as usize;
+            assert!(
+                frame[i] > 245 && frame[i + 1] < 170 && frame[i + 2] > 160,
+                "{language:?} {percent}"
+            );
+            if let Ok(root) = std::env::var("MIGU_OUT") {
+                capture::save(
+                    PathBuf::from(root).join(format!("size-{language:?}-{percent}.png")),
+                    w,
+                    h,
+                    &frame,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}

@@ -5,6 +5,7 @@ use crate::strings::{Language, PRODUCT};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     ToggleSound,
+    AdjustSize,
     Quit,
 }
 
@@ -101,15 +102,25 @@ mod native {
         pub fn new(language: Language, sound: bool, proxy: Proxy) -> Result<Self> {
             let text = language.strings();
             let sound = CheckMenuItem::new(text.sound, true, sound, None);
+            let size = MenuItem::new(format!("{}…", text.size), true, None);
             let website = MenuItem::new(text.website, true, None);
             let quit = MenuItem::new(text.quit, true, None);
             let menu = Menu::new();
-            menu.append_items(&[&sound, &website, &PredefinedMenuItem::separator(), &quit])?;
+            menu.append_items(&[
+                &sound,
+                &size,
+                &website,
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])?;
+            let size = size.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let command = if event.id == toggle {
                     Command::ToggleSound
+                } else if event.id == size {
+                    Command::AdjustSize
                 } else if event.id == website {
                     return open_website();
                 } else if event.id == quit {
@@ -186,6 +197,12 @@ mod native {
                     label: text.sound.into(),
                     checked: self.sound,
                     activate: Box::new(|item: &mut Self| item.send(Command::ToggleSound)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: format!("{}…", text.size),
+                    activate: Box::new(|item: &mut Self| item.send(Command::AdjustSize)),
                     ..Default::default()
                 }
                 .into(),
