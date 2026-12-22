@@ -222,6 +222,17 @@ impl Desktop {
         platform::has_global_cursor(&self.state)
     }
 
+    /// Whether the reported cursor is a real position rather than an
+    /// extrapolation from a global pointer device.
+    pub fn cursor_exact(&self) -> bool {
+        platform::cursor_exact(&self.state)
+    }
+
+    /// Ask the platform for one exact cursor sample when a gesture needs it.
+    pub fn probe_cursor(&mut self) {
+        platform::probe_cursor(&mut self.state);
+    }
+
     /// Where the hand carrying her is, and whether it still holds on.
     pub fn hand(&self) -> (Option<Vec2>, bool) {
         (
@@ -413,6 +424,10 @@ mod platform {
     pub(super) fn has_global_cursor(_: &State) -> bool {
         false
     }
+    pub(super) fn cursor_exact(_: &State) -> bool {
+        true
+    }
+    pub(super) fn probe_cursor(_: &mut State) {}
     pub(super) fn uses_window(_: &State) -> bool {
         true
     }

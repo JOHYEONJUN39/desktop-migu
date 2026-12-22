@@ -182,6 +182,32 @@ impl Gesture {
         }
         None
     }
+    /// Extrapolated global motion from evdev. It can drive the empty-space
+    /// call gesture and chase, but never hovers or pats her body because its
+    /// position is approximate and not delivered by the compositor.
+    pub fn moved_remote(&mut self, p: Vec2, t: f32, b: &mut Brain) {
+        let (last, at) = self.last.replace((p, t)).unwrap_or((p, t));
+        let d = p - last;
+        let dt = (t - at).clamp(0.003, 0.18);
+        self.v = self
+            .v
+            .lerp((d / dt).clamp_length_max(18.), 1. - (-dt * 31.).exp());
+        b.pointer_event(p, self.v);
+        if matches!(b.act, Action::Hang | Action::Hold)
+            && self.shaking.push(p, t, Some(self.v))
+            && !b.spin.circling()
+        {
+            b.respond(Intent::Shake(1.));
+        }
+        if self.down.is_some() || matches!(b.act, Action::Hang | Action::Hold | Action::Drop) {
+            return;
+        }
+        if (self.last_call == 0. || t - self.last_call > 1.2) && self.swing.push(p, t, None) {
+            b.respond(Intent::Call);
+            self.last_call = t;
+        }
+    }
+
     pub fn moved(&mut self, p: Vec2, t: f32, b: &mut Brain, r: &Rig, drawing: &Drawing) {
         let (last, at) = self.last.replace((p, t)).unwrap_or((p, t));
         let d = p - last;

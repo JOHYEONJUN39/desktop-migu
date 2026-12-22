@@ -390,6 +390,17 @@ fn wave(p: &mut Pet, goal: Vec2) {
     assert!(p.brain.chase_active, "{:?}", p.brain.act);
 }
 #[test]
+fn remote_pointer_shake_still_calls_from_over_her_silhouette() {
+    for goal in [Vec2::new(0.56, 1.48), Vec2::new(0.56, 3.2)] {
+        let mut p = pet();
+        for (i, x) in [0., 0.25, -0.25, 0.25, -0.25, 0.25, 0.].iter().enumerate() {
+            p.moved_remote(rig(), goal + Vec2::X * *x, i as f32 * 0.11 + 1.);
+            steps(&mut p, 2);
+        }
+        assert!(p.brain.chase_active, "{goal:?} {:?}", p.brain.act);
+    }
+}
+#[test]
 fn ordinary_pointer_activity_never_summons_the_pet() {
     // Keep attention high both inside the greeting radius and across the
     // stage. Neither proximity nor an idle decision is a shake gesture.

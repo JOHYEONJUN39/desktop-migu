@@ -3,13 +3,17 @@
 set -eu
 autostart=0
 from_build=0
+input_access=0
 for arg in "$@"; do
   case "$arg" in
     --autostart) autostart=1 ;;
     --from-build) from_build=1 ;;
+    --input-access) input_access=1 ;;
     -h|--help)
-      echo "Usage: ./install.sh [--autostart]"
-      echo "Install Desktop Migu into ~/.local. --autostart adds an XDG autostart entry."
+      echo "Usage: ./install.sh [--autostart] [--input-access]"
+      echo "Install Desktop Migu into ~/.local."
+      echo "--autostart adds an XDG autostart entry."
+      echo "--input-access grants the active session read access to pointer devices (niri cursor tracking)."
       exit 0
       ;;
     *)
@@ -74,8 +78,38 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f "$icons" >/dev/null 2>&1 || true
 fi
 
+if [ "$input_access" = 1 ]; then
+  rules_src="$here/70-migu-mouse.rules"
+  rules_dst=/etc/udev/rules.d/70-migu-mouse.rules
+  if [ "$(id -u)" = 0 ]; then
+    install -D -m 644 "$rules_src" "$rules_dst"
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+      udevadm trigger --subsystem-match=input --action=change || true
+      udevadm settle || true
+    fi
+  else
+    sudo install -D -m 644 "$rules_src" "$rules_dst"
+    if command -v udevadm >/dev/null 2>&1; then
+      sudo udevadm control --reload-rules || true
+      sudo udevadm trigger --subsystem-match=input --action=change || true
+      sudo udevadm settle || true
+    fi
+  fi
+  echo "Enabled pointer input access in $rules_dst"
+fi
+
 echo "Installed Desktop Migu to $executable"
 if [ "$autostart" = 1 ]; then
   echo "Enabled autostart in $config/autostart/net.mercen.migu.desktop"
+fi
+if [ "$input_access" = 0 ] && [ ! -f /etc/udev/rules.d/70-migu-mouse.rules ]; then
+  echo "For mouse-shake calls on niri, rerun with --input-access."
+fi
+if [ "$input_access" = 1 ] && [ -x "$bindir/migu" ]; then
+  "$bindir/migu" --check-input || true
+fi
+if command -v pgrep >/dev/null 2>&1 && pgrep -x migu >/dev/null 2>&1; then
+  echo "Migu is running. Restart it to use the new build."
 fi
 echo "Start it with 'migu' or from your application launcher."

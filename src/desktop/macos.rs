@@ -66,6 +66,12 @@ pub(super) fn has_global_cursor(_: &State) -> bool {
     true
 }
 
+pub(super) fn cursor_exact(_: &State) -> bool {
+    true
+}
+
+pub(super) fn probe_cursor(_: &mut State) {}
+
 pub(super) fn uses_window(_: &State) -> bool {
     true
 }

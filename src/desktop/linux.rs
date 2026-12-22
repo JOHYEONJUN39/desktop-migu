@@ -659,6 +659,19 @@ pub(super) fn has_global_cursor(state: &State) -> bool {
     }
 }
 
+pub(super) fn cursor_exact(state: &State) -> bool {
+    match state {
+        State::X11 => true,
+        State::Wayland(layer) => layer.borrow().cursor_exact(),
+    }
+}
+
+pub(super) fn probe_cursor(state: &mut State) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().request_cursor_probe();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

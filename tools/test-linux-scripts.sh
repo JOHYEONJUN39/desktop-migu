@@ -14,8 +14,8 @@ mkdir -p "$HOME" "$project/tools" "$project/packaging/linux" "$project/assets/ic
 cp "$root/tools/package-linux.sh" "$root/tools/install-linux.sh" \
   "$root/tools/release-env.sh" "$project/tools/"
 cp "$root/packaging/linux/install.sh" "$root/packaging/linux/net.mercen.migu.desktop" \
-  "$project/packaging/linux/"
-printf 'binary\n' > "$project/target/release/migu"
+  "$root/packaging/linux/70-migu-mouse.rules" "$project/packaging/linux/"
+printf '#!/bin/sh\nexit 0\n' > "$project/target/release/migu"
 printf 'icon\n' > "$project/assets/icons/icon-256.png"
 printf 'icon\n' > "$project/assets/icons/icon-512.png"
 printf 'font licence\n' > "$project/assets/fonts/MiguRound-LICENSE.txt"
@@ -32,6 +32,7 @@ printf 'old package file\n' > "$project/dist/Desktop-Migu-Linux-x64/stale.txt"
 tools/package-linux.sh
 tar -tzf "$project/dist/Desktop-Migu-Linux-x64.tar.gz" > "$temp/archive-files"
 grep -Fx 'Desktop-Migu-Linux-x64/migu' "$temp/archive-files" >/dev/null
+grep -Fx 'Desktop-Migu-Linux-x64/70-migu-mouse.rules' "$temp/archive-files" >/dev/null
 if grep -Fqx 'Desktop-Migu-Linux-x64/stale.txt' "$temp/archive-files"; then
   echo 'stale file entered Linux archive' >&2
   exit 1

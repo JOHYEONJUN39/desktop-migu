@@ -3,6 +3,7 @@
 //! Wayland does not let a client position an ordinary window or pass clicks
 //! through it selectively, so the overlay is its own protocol surface.
 pub mod compositor;
+pub mod input;
 mod kwin;
 mod sampler;
 
@@ -14,7 +15,14 @@ use glam::Vec2;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
-use std::{cell::RefCell, collections::VecDeque, ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::WaylandError,
@@ -285,6 +293,13 @@ pub struct Layer {
     handover_hold: bool,
     override_cursor: Option<Vec2>,
     global_cursor: Option<Vec2>,
+    motion: Option<input::PointerInput>,
+    motion_cursor: Option<Vec2>,
+    motion_scale: f32,
+    calib_raw: f32,
+    calib_screen: f32,
+    probe: Option<Instant>,
+    input_warned: bool,
     own_window: Option<compositor::LogicalRect>,
     pending_events: VecDeque<Event>,
 }
@@ -455,6 +470,11 @@ impl Layer {
             f64::from(buffer_scale)
         };
         let _ = conn.flush();
+        let motion = if compositor_ipc.supplies_cursor() {
+            None
+        } else {
+            Some(input::PointerInput::new())
+        };
         let mut layer = Self {
             conn,
             queue,
@@ -480,6 +500,13 @@ impl Layer {
             handover_hold: false,
             override_cursor: None,
             global_cursor: None,
+            motion,
+            motion_cursor: None,
+            motion_scale: 1.,
+            calib_raw: 0.,
+            calib_screen: 0.,
+            probe: None,
+            input_warned: false,
             own_window: None,
             pending_events: VecDeque::new(),
         };
@@ -544,23 +571,75 @@ impl Layer {
             eprintln!("Wayland connection: {error}");
             self.pending_events.push_back(Event::Closed);
         }
+        let now = Instant::now();
+        let raw_delta = self
+            .motion
+            .as_mut()
+            .map(|motion| motion.poll(now))
+            .unwrap_or(Vec2::ZERO);
+        let motion_active = self
+            .motion
+            .as_ref()
+            .is_some_and(input::PointerInput::active);
+        if !self.input_warned
+            && self
+                .motion
+                .as_ref()
+                .is_some_and(input::PointerInput::blocked)
+        {
+            self.input_warned = true;
+            eprintln!(
+                "Desktop Migu: mouse input is not readable for Wayland cursor tracking. \
+                 Run the installer with --input-access."
+            );
+        }
+        let was_probing = self.probe.is_some();
+        let pointer_was_inside = self.pointer_inside;
+        let mut exact_motion = Vec2::ZERO;
         let mut events = Vec::new();
+        let factor = self.dpi as f32;
         while let Some(input) = self.state.input.pop_front() {
-            let factor = self.dpi as f32;
             match input {
                 InputEvent::Enter(x, y) | InputEvent::Motion(x, y) => {
-                    let pos = Vec2::new(x as f32 * factor, y as f32 * factor);
+                    let logical = Vec2::new(x as f32, y as f32);
+                    if self.probe.is_some() && !self.pointer_inside {
+                        input::trace(&format!("cursor probe got {logical:?}"));
+                        self.motion_cursor = Some(logical);
+                        self.finish_probe();
+                        if !self.region_contains(logical) {
+                            // The enter came from the temporary full-output
+                            // probe region, not from her silhouette.
+                            continue;
+                        }
+                    } else if !self.pointer_inside
+                        && !self.pointer_down
+                        && !self.region_contains(logical)
+                    {
+                        // A motion event can still arrive from the brief
+                        // full-output probe after the normal input region
+                        // has been restored. It is not a hover over her.
+                        continue;
+                    }
+                    let pos = logical * factor;
+                    if self.pointer_inside
+                        && let Some(previous) = self.pointer_pos
+                    {
+                        exact_motion += (pos - previous) / factor;
+                    }
+                    self.motion_cursor = Some(logical);
                     self.pointer_pos = Some(pos);
                     self.pointer_inside = true;
                     self.override_cursor = None;
                     events.push(Event::PointerMoved(pos));
                 }
                 InputEvent::Leave => {
-                    self.pointer_inside = false;
-                    if !self.pointer_down {
-                        self.pointer_pos = None;
+                    if self.pointer_inside || self.pointer_down {
+                        self.pointer_inside = false;
+                        if !self.pointer_down {
+                            self.pointer_pos = None;
+                        }
+                        events.push(Event::PointerLeft);
                     }
-                    events.push(Event::PointerLeft);
                 }
                 InputEvent::Button(pressed) => {
                     self.pointer_down = pressed;
@@ -568,6 +647,45 @@ impl Layer {
                     events.push(Event::Button(pressed));
                 }
             }
+        }
+        if let Some(started) = self.probe
+            && started.elapsed() > Duration::from_millis(80)
+        {
+            input::trace("cursor probe timed out");
+            self.finish_probe();
+        }
+        if motion_active
+            && !was_probing
+            && !pointer_was_inside
+            && self.probe.is_none()
+            && !self.pointer_inside
+            && !self.pointer_down
+            && raw_delta != Vec2::ZERO
+        {
+            let size = Vec2::new(self.logical.0 as f32, self.logical.1 as f32);
+            let base = self.motion_cursor.unwrap_or(size * 0.5);
+            let max = (size - Vec2::ONE).max(Vec2::ZERO);
+            self.motion_cursor =
+                Some((base + raw_delta * self.motion_scale).clamp(Vec2::ZERO, max));
+        }
+        if self.pointer_inside
+            && pointer_was_inside
+            && exact_motion.length() > 0.01
+            && raw_delta.length() > 0.01
+        {
+            self.calib_raw += raw_delta.length();
+            self.calib_screen += exact_motion.length();
+            if self.calib_raw >= 60. && self.calib_screen >= 30. {
+                let ratio = self.calib_screen / self.calib_raw;
+                if (0.02..=20.).contains(&ratio) {
+                    self.motion_scale = self.motion_scale * 0.65 + ratio * 0.35;
+                }
+                self.calib_raw = 0.;
+                self.calib_screen = 0.;
+            }
+        } else if !self.pointer_inside {
+            self.calib_raw = 0.;
+            self.calib_screen = 0.;
         }
         if let Some((serial, width, height)) = self.state.configure.take() {
             self.layer_surface.ack_configure(serial);
@@ -636,6 +754,10 @@ impl Layer {
         if let Some(viewport) = &self.viewport {
             viewport.set_destination(logical.0 as i32, logical.1 as i32);
         }
+        if let Some(cursor) = &mut self.motion_cursor {
+            let size = Vec2::new(logical.0 as f32, logical.1 as f32);
+            *cursor = cursor.clamp(Vec2::ZERO, (size - Vec2::ONE).max(Vec2::ZERO));
+        }
     }
 
     fn refresh_cursor(&mut self) {
@@ -653,6 +775,12 @@ impl Layer {
         self.compositor_ipc.supplies_cursor() && self.global_cursor.is_some()
     }
 
+    fn motion_active(&self) -> bool {
+        self.motion
+            .as_ref()
+            .is_some_and(input::PointerInput::active)
+    }
+
     pub fn cursor(&self) -> Option<Vec2> {
         if let Some(cursor) = self.global_cursor {
             return Some(cursor);
@@ -661,10 +789,22 @@ impl Layer {
             return Some(cursor);
         }
         if self.pointer_inside || self.pointer_down {
-            self.pointer_pos
-        } else {
-            None
+            return self.pointer_pos;
         }
+        if self.motion_active()
+            && let Some(cursor) = self.motion_cursor
+        {
+            return Some(cursor * self.dpi as f32);
+        }
+        None
+    }
+
+    /// Whether `cursor()` is a real position rather than evdev extrapolation.
+    pub fn cursor_exact(&self) -> bool {
+        self.global_cursor.is_some()
+            || self.override_cursor.is_some()
+            || self.pointer_inside
+            || self.pointer_down
     }
 
     pub fn button(&self) -> bool {
@@ -682,6 +822,32 @@ impl Layer {
 
     pub fn set_cursor_override(&mut self, cursor: Option<Vec2>) {
         self.override_cursor = cursor;
+        if let Some(cursor) = cursor {
+            self.motion_cursor = Some(cursor / self.dpi as f32);
+        }
+    }
+
+    /// Temporarily cover the output with the input region so the compositor
+    /// reports the real cursor position for one frame. This gives niri an
+    /// exact position when a shake is recognised outside her silhouette.
+    pub fn request_cursor_probe(&mut self) {
+        if self.compositor_ipc.supplies_cursor()
+            || self.pointer_inside
+            || self.pointer_down
+            || self.probe.is_some()
+            || !self.motion_active()
+        {
+            return;
+        }
+        let full = [(
+            0,
+            0,
+            self.logical.0.max(1) as i32,
+            self.logical.1.max(1) as i32,
+        )];
+        input::trace("cursor probe requested");
+        self.probe = Some(Instant::now());
+        self.apply_region(&full);
     }
 
     pub fn windows(&mut self) -> Option<Vec<WindowRect>> {
@@ -744,15 +910,40 @@ impl Layer {
         if self.last_region.as_ref() == Some(&known) {
             return;
         }
+        self.last_region = Some(known);
+        if self.probe.is_none() {
+            let rects = self.last_region.clone().unwrap_or_default();
+            self.apply_region(&rects);
+        }
+    }
+
+    fn apply_region(&mut self, rects: &[(i32, i32, i32, i32)]) {
         let region = self.compositor.create_region(&self.qh, ());
-        for &(x, y, width, height) in &known {
+        for &(x, y, width, height) in rects {
             region.add(x, y, width, height);
         }
         self.surface.set_input_region(Some(&region));
         self.surface.commit();
         region.destroy();
-        self.last_region = Some(known);
         let _ = self.conn.flush();
+    }
+
+    fn finish_probe(&mut self) {
+        if self.probe.take().is_some() {
+            let rects = self.last_region.clone().unwrap_or_default();
+            self.apply_region(&rects);
+        }
+    }
+
+    fn region_contains(&self, point: Vec2) -> bool {
+        self.last_region.as_ref().is_some_and(|rects| {
+            rects.iter().any(|&(x, y, width, height)| {
+                point.x >= x as f32
+                    && point.y >= y as f32
+                    && point.x < (x + width) as f32
+                    && point.y < (y + height) as f32
+            })
+        })
     }
 }
 

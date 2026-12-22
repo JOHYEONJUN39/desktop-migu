@@ -86,6 +86,20 @@ impl Pet {
         }
         self.follow(r, q)
     }
+    /// Same, for pointer motion extrapolated from a global device rather
+    /// than delivered over a surface.
+    pub fn moved_remote(&mut self, r: &Rig, q: Vec2, t: f32) -> bool {
+        let b = &mut self.brain;
+        let d = &mut self.live;
+        self.pointer.moved_remote(q, t, b);
+        if self
+            .tails
+            .drag(r, d, b, &self.live_capsules, &mut self.contacts)
+        {
+            return true;
+        }
+        self.follow(r, q)
+    }
     fn follow(&mut self, r: &Rig, q: Vec2) -> bool {
         let b = &mut self.brain;
         let d = &mut self.live;
