@@ -108,23 +108,16 @@ mod tests {
     fn every_caption_has_glyphs_in_its_embedded_font() {
         for language in Language::ALL {
             let strings = language.strings();
-            let mut lines = vec![];
             for (title, body) in strings.steps {
-                lines.extend([(Weight::Bold, title), (Weight::Medium, body)]);
-            }
-            lines.extend([
-                (Weight::Medium, strings.reset_size),
-                (Weight::Bold, "0123456789%"),
-                (Weight::Medium, "0123456789%"),
-            ]);
-            for (weight, text) in lines {
-                let map = font(language, weight).charmap();
-                for c in text.chars() {
-                    assert_ne!(map.map(c), 0, "{language:?} {c:?}. Run tools/fonts.py");
+                for (weight, text) in [(Weight::Bold, title), (Weight::Medium, body)] {
+                    let map = font(language, weight).charmap();
+                    for c in text.chars() {
+                        assert_ne!(map.map(c), 0, "{language:?} {c:?}. Run tools/fonts.py");
+                    }
+                    let line = line(language, weight, 34., text);
+                    assert!(line.pixels.contains(&255), "{text}");
+                    assert!(line.width > 60 && line.height < 60, "{text}");
                 }
-                let line = line(language, weight, 34., text);
-                assert!(line.pixels.contains(&255), "{text}");
-                assert!(line.width > 60 && line.height < 60, "{text}");
             }
         }
     }

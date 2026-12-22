@@ -4,9 +4,8 @@ use crate::strings::APP_ID;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
-pub const MIN_SIZE: u16 = 50;
-pub const DEFAULT_SIZE: u16 = 100;
-pub const MAX_SIZE: u16 = 200;
+const DEFAULT_SIZE: u16 = 100;
+pub const SIZES: [u16; 4] = [50, DEFAULT_SIZE, 150, 200];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
@@ -46,6 +45,13 @@ impl Settings {
         f32::from(self.size_percent) / 100.
     }
 
+    pub fn next_size(self) -> u16 {
+        SIZES
+            .into_iter()
+            .find(|&size| size > self.size_percent)
+            .unwrap_or(SIZES[0])
+    }
+
     fn parse(text: &str) -> Self {
         let value: Value = serde_json::from_str(text).unwrap_or_default();
         let default = Self::default();
@@ -56,7 +62,7 @@ impl Settings {
             size_percent: value["size_percent"]
                 .as_u64()
                 .and_then(|size| u16::try_from(size).ok())
-                .filter(|size| (MIN_SIZE..=MAX_SIZE).contains(size))
+                .filter(|size| SIZES.contains(size))
                 .unwrap_or(DEFAULT_SIZE),
         }
     }
@@ -103,7 +109,7 @@ mod tests {
         let s = Settings {
             sound: false,
             tutorial_done: true,
-            size_percent: 135,
+            size_percent: 150,
         };
         assert_eq!(Settings::parse(&s.text()), s);
         for text in ["", "{", "[]", r#"{"sound": 3}"#] {
@@ -112,15 +118,24 @@ mod tests {
     }
 
     #[test]
+    fn size_shortcut_cycles_through_the_four_tray_choices() {
+        let mut settings = Settings::default();
+        for percent in [150, 200, 50, 100] {
+            settings.size_percent = settings.next_size();
+            assert_eq!(settings.size_percent, percent);
+        }
+    }
+
+    #[test]
     fn old_settings_and_invalid_sizes_keep_the_original_scale() {
         let original = Settings::parse(r#"{"sound":false,"tutorial_done":true}"#);
         assert!(!original.sound && original.tutorial_done);
         assert_eq!(original.zoom(), 1.);
-        for size in ["-10", "49", "201", "65636", "null", "1.2", r#""90""#] {
+        for size in ["-10", "49", "135", "201", "65636", "null", "1.2", r#""90""#] {
             let text = format!(r#"{{"sound":false,"tutorial_done":true,"size_percent":{size}}}"#);
             assert_eq!(Settings::parse(&text), original);
         }
-        for size_percent in [MIN_SIZE, DEFAULT_SIZE, MAX_SIZE] {
+        for size_percent in SIZES {
             let settings = Settings {
                 size_percent,
                 ..original

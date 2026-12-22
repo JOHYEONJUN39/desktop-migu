@@ -2,6 +2,7 @@
 
 mod acting;
 mod audio;
+mod autostart;
 mod brain;
 mod contact;
 mod desktop;
@@ -17,7 +18,6 @@ mod physics;
 mod render;
 mod rig;
 mod settings;
-mod size_panel;
 mod staging;
 mod strings;
 mod suspension;
@@ -40,7 +40,6 @@ use pet::Pet;
 use render::{Renderer, View};
 use rig::Rig;
 use settings::Settings;
-use size_panel::{Response, SizePanel};
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -243,8 +242,6 @@ struct Stage {
     // Her transparent desktop window, hidden while the tutorial is open.
     waiting: Option<(Pane, Desktop)>,
     leaving: Option<Leaving>,
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
     renderer: Renderer,
     view: View,
     rig: Rig,
@@ -355,8 +352,6 @@ impl Stage {
             desktop,
             waiting,
             leaving: None,
-            instance,
-            adapter,
             renderer,
             view,
             rig,
@@ -417,7 +412,11 @@ impl Stage {
         self.pane.request_redraw();
     }
     fn set_size(&mut self, percent: u16) {
-        self.settings.size_percent = percent.clamp(settings::MIN_SIZE, settings::MAX_SIZE);
+        if self.settings.size_percent == percent || !settings::SIZES.contains(&percent) {
+            return;
+        }
+        self.settings.size_percent = percent;
+        self.settings.save();
         if self.tutorial.is_none() {
             self.reframe(1., None);
         }
@@ -1138,62 +1137,40 @@ fn stage(
 struct App {
     stage: Option<Stage>,
     tray: Option<Tray>,
-    panel: Option<SizePanel>,
-    save_size: Option<Instant>,
+    start_on_login: bool,
     settings: Settings,
     proxy: Proxy,
     error: Option<anyhow::Error>,
 }
 impl App {
-    // The menu shows the same choice as the M key.
     fn sync_tray(&mut self) {
-        if let Some(stage) = &self.stage
-            && stage.settings != self.settings
-        {
-            if stage.settings.sound != self.settings.sound
-                && let Some(tray) = &self.tray
-            {
-                tray.set_sound(stage.settings.sound);
-            }
-            if stage.settings.size_percent != self.settings.size_percent {
-                self.save_size = Some(Instant::now() + Duration::from_millis(300));
-                if let Some(panel) = &self.panel {
-                    panel.window().request_redraw();
-                }
-            }
+        if let Some(stage) = &self.stage {
             self.settings = stage.settings;
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_state(self.settings, self.start_on_login);
         }
     }
 }
 impl ApplicationHandler<Command> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, command: Command) {
+        let Some(stage) = &mut self.stage else { return };
         match command {
-            Command::ToggleSound => {
-                if let Some(stage) = &mut self.stage {
-                    stage.toggle_sound();
+            Command::ToggleSound => stage.toggle_sound(),
+            Command::SetSize(percent) => stage.set_size(percent),
+            Command::ToggleStartup => {
+                if let Err(e) = autostart::set_enabled(!self.start_on_login) {
+                    eprintln!("Could not update startup setting: {e:#}");
                 }
-                self.sync_tray();
-            }
-            Command::AdjustSize => {
-                let Some(stage) = &self.stage else { return };
-                if self.panel.is_none() {
-                    match SizePanel::new(
-                        el,
-                        &stage.instance,
-                        &stage.adapter,
-                        &stage.renderer,
-                        Language::system(),
-                    ) {
-                        Ok(panel) => self.panel = Some(panel),
-                        Err(e) => eprintln!("Could not open size controls: {e}"),
-                    }
-                }
-                if let Some(panel) = &self.panel {
-                    panel.show();
+                match autostart::enabled() {
+                    Ok(enabled) => self.start_on_login = enabled,
+                    Err(e) => eprintln!("Could not read startup setting: {e:#}"),
                 }
             }
-            Command::Quit => el.exit(),
+            Command::Quit => return el.exit(),
         }
+        // Native checkboxes can uncheck themselves when clicked again.
+        self.sync_tray();
     }
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.stage.is_some() {
@@ -1264,7 +1241,12 @@ impl ApplicationHandler<Command> for App {
                 tutorial.then_some(language),
             ))?;
             // She can still play without a tray, such as on a bare X11 session.
-            match Tray::new(language, self.settings.sound, self.proxy.clone()) {
+            match Tray::new(
+                language,
+                self.settings,
+                self.start_on_login,
+                self.proxy.clone(),
+            ) {
                 Ok(tray) => self.tray = Some(tray),
                 Err(e) => eprintln!("No tray icon: {e}"),
             }
@@ -1279,23 +1261,6 @@ impl ApplicationHandler<Command> for App {
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let (Some(panel), Some(stage)) = (&mut self.panel, &mut self.stage)
-            && panel.window().id() == id
-        {
-            match panel.handle(event, &stage.renderer, stage.settings.size_percent) {
-                Ok(Response::Change(percent)) => {
-                    stage.set_size(percent);
-                    self.sync_tray();
-                }
-                Ok(Response::Close) => self.panel = None,
-                Ok(Response::None) => {}
-                Err(e) => {
-                    self.panel = None;
-                    eprintln!("Could not update size controls: {e}");
-                }
-            }
-            return;
-        }
         // A desktop window still waiting, or a tutorial already over.
         let current = self
             .stage
@@ -1318,7 +1283,7 @@ impl ApplicationHandler<Command> for App {
             && (event.physical_key == KeyCode::KeyS
                 || matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("s")))
         {
-            self.user_event(el, Command::AdjustSize);
+            self.user_event(el, Command::SetSize(self.settings.next_size()));
             return;
         }
         if let Some(s) = &mut self.stage {
@@ -1327,15 +1292,13 @@ impl ApplicationHandler<Command> for App {
                 self.error = Some(e);
                 el.exit();
             }
-            self.sync_tray();
+            if self.settings != s.settings {
+                self.sync_tray();
+            }
         }
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        if self.save_size.is_some() {
-            self.settings.save();
-        }
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.panel = None;
         self.stage = None;
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1343,12 +1306,7 @@ impl ApplicationHandler<Command> for App {
             return;
         }
         let now = Instant::now();
-        // Don't write a file for every mouse sample while dragging the slider.
-        if self.save_size.is_some_and(|when| now >= when) {
-            self.settings.save();
-            self.save_size = None;
-        }
-        let mut wake = self.save_size;
+        let mut wake = None;
         if let Some(s) = &mut self.stage {
             if now >= s.next {
                 let result = if s.hidden {
@@ -1365,7 +1323,7 @@ impl ApplicationHandler<Command> for App {
                 }
             }
             if !s.hidden || s.desktop.is_some() {
-                wake = Some(wake.map_or(s.next, |t| t.min(s.next)));
+                wake = Some(s.next);
             }
         }
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -1397,8 +1355,10 @@ fn main() -> Result<()> {
     let mut app = App {
         stage: None,
         tray: None,
-        panel: None,
-        save_size: None,
+        start_on_login: autostart::enabled().unwrap_or_else(|e| {
+            eprintln!("Could not read startup setting: {e:#}");
+            false
+        }),
         settings,
         proxy: event_loop.create_proxy(),
         error: None,

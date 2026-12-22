@@ -1,10 +1,9 @@
-//! The tutorial and size controls share rounded shapes and pixel-aligned text.
+//! What the tutorial window shows. The frame, title and close button around it
+//! are the operating system's own.
 use crate::{
     brain::ease,
     lesson::{Demo, Lesson},
     render::View,
-    settings::{DEFAULT_SIZE, MAX_SIZE, MIN_SIZE},
-    size_panel::Layout,
     strings::Language,
     text::{self, Weight},
 };
@@ -86,16 +85,6 @@ struct Sheet {
     group: BindGroup,
 }
 
-/// The slider uses the same pixel-perfect text and rounded shapes as the
-/// tutorial, while keeping its small window independent from tutorial state.
-struct PanelSheet {
-    dpi: f32,
-    reset: Caption,
-    ends: [Caption; 2],
-    glyphs: Vec<Caption>,
-    group: BindGroup,
-}
-
 pub struct Guide {
     language: Language,
     layout: BindGroupLayout,
@@ -103,7 +92,6 @@ pub struct Guide {
     screen: Buffer,
     shapes: Buffer,
     sheet: Option<Sheet>,
-    panel: Option<PanelSheet>,
 }
 
 const CAPACITY: usize = 24;
@@ -308,19 +296,18 @@ impl Guide {
                 BufferUsages::VERTEX,
             ),
             sheet: None,
-            panel: None,
         }
     }
 
     // Letter every line once. Moving to a display with another scale
     // letters them again instead of stretching the old pixels.
-    fn atlas(
-        &self,
-        d: &Device,
-        q: &Queue,
-        label: &str,
-        lines: Vec<text::Line>,
-    ) -> (Vec<Caption>, BindGroup) {
+    fn letter(&self, d: &Device, q: &Queue, dpi: f32) -> Sheet {
+        let steps = self.language.strings().steps;
+        let mut lines = vec![];
+        for (title, body) in steps {
+            lines.push(text::line(self.language, Weight::Bold, 32. * dpi, title));
+            lines.push(text::line(self.language, Weight::Medium, 16. * dpi, body));
+        }
         let width = lines.iter().map(|l| l.width).max().unwrap();
         let mut pixels = vec![];
         let mut captions = vec![];
@@ -338,7 +325,7 @@ impl Guide {
         let texture = d.create_texture_with_data(
             q,
             &TextureDescriptor {
-                label: Some(label),
+                label: Some("Captions"),
                 size: Extent3d {
                     width,
                     height: pixels.len() as u32 / width,
@@ -355,7 +342,7 @@ impl Guide {
             &pixels,
         );
         let group = d.create_bind_group(&BindGroupDescriptor {
-            label: Some(label),
+            label: Some("Tutorial"),
             layout: &self.layout,
             entries: &[
                 BindGroupEntry {
@@ -370,134 +357,12 @@ impl Guide {
                 },
             ],
         });
-        (captions, group)
-    }
-
-    fn letter(&self, d: &Device, q: &Queue, dpi: f32) -> Sheet {
-        let steps = self.language.strings().steps;
-        let mut lines = vec![];
-        for (title, body) in steps {
-            lines.push(text::line(self.language, Weight::Bold, 32. * dpi, title));
-            lines.push(text::line(self.language, Weight::Medium, 16. * dpi, body));
-        }
-        let (captions, group) = self.atlas(d, q, "Captions", lines);
         Sheet {
             dpi,
             titles: std::array::from_fn(|i| captions[2 * i]),
             bodies: std::array::from_fn(|i| captions[2 * i + 1]),
             group,
         }
-    }
-
-    fn letter_panel(&self, d: &Device, q: &Queue, dpi: f32) -> PanelSheet {
-        let text = self.language.strings();
-        let mut lines = vec![text::line(
-            self.language,
-            Weight::Medium,
-            14. * dpi,
-            text.reset_size,
-        )];
-        for value in [MIN_SIZE, MAX_SIZE] {
-            lines.push(text::line(
-                self.language,
-                Weight::Medium,
-                13. * dpi,
-                &format!("{value}%"),
-            ));
-        }
-        for glyph in "0123456789%".chars() {
-            lines.push(text::line(
-                self.language,
-                Weight::Bold,
-                28. * dpi,
-                &glyph.to_string(),
-            ));
-        }
-        let (captions, group) = self.atlas(d, q, "Size captions", lines);
-        PanelSheet {
-            dpi,
-            reset: captions[0],
-            ends: [captions[1], captions[2]],
-            glyphs: captions[3..].to_vec(),
-            group,
-        }
-    }
-
-    /// Draw the character-size controls into their own native window.
-    pub fn paint_size_panel(
-        &mut self,
-        renderer: &crate::render::Renderer,
-        encoder: &mut CommandEncoder,
-        output: &TextureView,
-        layout: Layout,
-        percent: u16,
-        hover: bool,
-    ) {
-        let Layout { size, dpi } = layout;
-        let q = &renderer.q;
-        if self.panel.as_ref().is_none_or(|sheet| sheet.dpi != dpi) {
-            self.panel = Some(self.letter_panel(&renderer.d, q, dpi));
-        }
-        let panel = self.panel.as_ref().unwrap();
-        let (left, right, y) = layout.track();
-        let thumb = layout.thumb(percent);
-        let mut pen = Pen {
-            shapes: Vec::with_capacity(12),
-            opacity: 1.,
-        };
-        let mut x = 20. * dpi;
-        for c in format!("{percent}%").chars() {
-            let glyph = panel.glyphs[c.to_digit(10).unwrap_or(10) as usize];
-            pen.caption(glyph, x, 43. * dpi, INK);
-            x += glyph.size[0] as f32;
-        }
-        pen.segment(
-            Vec2::new(left, y),
-            Vec2::new(right, y),
-            8. * dpi,
-            [0.90, 0.87, 0.88],
-        );
-        pen.segment(Vec2::new(left, y), Vec2::new(thumb, y), 8. * dpi, MINT);
-        pen.dot(
-            Vec2::new(layout.thumb(DEFAULT_SIZE), y),
-            2. * dpi,
-            0.,
-            WHITE,
-        );
-        pen.dot(Vec2::new(thumb, y), 11. * dpi, 2. * dpi, ROSE);
-        let [min, max] = panel.ends;
-        pen.caption(min, left - 5. * dpi, 116. * dpi, SOFT_INK);
-        pen.caption(
-            max,
-            right + 5. * dpi - max.size[0] as f32,
-            116. * dpi,
-            SOFT_INK,
-        );
-        let reset = layout.reset();
-        pen.shapes.push(Shape {
-            rect: reset,
-            fill: pen.color(if hover { MINT } else { [0.84, 0.96, 0.95] }),
-            line: [0.; 4],
-            style: [16. * dpi, 0., 0., 0.],
-            extra: [0.; 4],
-        });
-        pen.caption(
-            panel.reset,
-            (reset[0] + reset[2] - panel.reset.size[0] as f32) * 0.5,
-            37. * dpi,
-            INK,
-        );
-        q.write_buffer(
-            &self.screen,
-            0,
-            bytemuck::cast_slice(&[size[0] as f32, size[1] as f32, 0., 0.]),
-        );
-        q.write_buffer(&self.shapes, 0, bytemuck::cast_slice(&pen.shapes));
-        let mut pass = crate::render::pass(encoder, output, LoadOp::Clear(Color::WHITE));
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &panel.group, &[]);
-        pass.set_vertex_buffer(0, self.shapes.slice(..));
-        pass.draw(0..4, 0..pen.shapes.len() as u32);
     }
 
     /// Upload one frame. Returns the number of shapes behind and above her.

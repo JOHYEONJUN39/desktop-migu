@@ -3299,46 +3299,6 @@ fn resizing_preserves_floor_position_and_a_usable_window_ledge() {
 }
 
 #[test]
-fn size_panel_draws_each_locale_at_the_ends_and_default_of_the_slider() -> Result<()> {
-    let size = size_panel::SIZE.map(|v| v * 2);
-    let layout = size_panel::Layout { size, dpi: 2. };
-    let [w, h] = size;
-    let mut camera = capture::Camera::new(rig(), w, h, 1.)?;
-    for language in Language::ALL {
-        let mut panel = Guide::new(
-            &camera.renderer.d,
-            wgpu::TextureFormat::Rgba8Unorm,
-            language,
-        );
-        for percent in [
-            settings::MIN_SIZE,
-            settings::DEFAULT_SIZE,
-            settings::MAX_SIZE,
-        ] {
-            let frame = camera.record(|renderer, encoder, target, _| {
-                panel.paint_size_panel(renderer, encoder, target, layout, percent, false);
-            })?;
-            let x = layout.thumb(percent) as u32;
-            let y = layout.track().2 as u32;
-            let i = (4 * (y * w + x)) as usize;
-            assert!(
-                frame[i] > 245 && frame[i + 1] < 170 && frame[i + 2] > 160,
-                "{language:?} {percent}"
-            );
-            if let Ok(root) = std::env::var("MIGU_OUT") {
-                capture::save(
-                    PathBuf::from(root).join(format!("size-{language:?}-{percent}.png")),
-                    w,
-                    h,
-                    &frame,
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn a_window_supports_either_end_of_the_sill_through_a_slow_display_crossing() {
     let view = desktop::view(1440, 900, 1., 1.);
     for rightward in [true, false] {
