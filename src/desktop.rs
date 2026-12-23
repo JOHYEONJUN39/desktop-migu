@@ -138,6 +138,29 @@ fn keep_active<M: PartialEq>(
     }
 }
 
+// A lost monitor can stay listed for a moment after its windows have moved.
+// Wait this long before treating a crossing as a choice worth remembering.
+const SETTLE: Duration = Duration::from_secs(3);
+
+struct Crossing<M> {
+    from: M,
+    to: M,
+    settled: Instant,
+}
+
+/// The monitor to remember, once both ends have proved to be connected still.
+/// Losing one can also shift the others, so that a window seems to have moved
+/// to the lost one. Without a time, decide right away.
+fn settle<M: PartialEq>(
+    crossing: &mut Option<Crossing<M>>,
+    screens: &[(M, WorkArea)],
+    now: Option<Instant>,
+) -> Option<M> {
+    let crossing = crossing.take_if(|c| now.is_none_or(|now| now >= c.settled))?;
+    let connected = |m: &M| screens.iter().any(|(screen, _)| screen == m);
+    (connected(&crossing.from) && connected(&crossing.to)).then_some(crossing.to)
+}
+
 pub struct Desktop {
     state: platform::State,
     // Native overlays follow the first screen. Wayland owns its output.
@@ -145,6 +168,7 @@ pub struct Desktop {
     next_layout: Instant,
     next_windows: Instant,
     windows: Vec<WindowRect>,
+    crossing: Option<Crossing<MonitorHandle>>,
     pub fullscreen: bool,
     interactive: bool,
     pub pressed: bool,
@@ -205,7 +229,8 @@ pub fn between(window: &Window, to: Vec2, gap: f32) -> Vec<(Vec2, f32)> {
 }
 
 impl Desktop {
-    pub fn new(el: &ActiveEventLoop) -> Option<Self> {
+    /// Starts on the monitor named `last`, or the primary one without it.
+    pub fn new(el: &ActiveEventLoop, last: Option<&str>) -> Option<Self> {
         if !requested() {
             return None;
         }
@@ -214,7 +239,11 @@ impl Desktop {
         #[cfg(not(target_os = "linux"))]
         let state = platform::State;
         let screens = if platform::uses_window(&state) {
-            let screens = displays(el.available_monitors(), None, el.primary_monitor());
+            let last = last.and_then(|id| {
+                el.available_monitors()
+                    .find(|m| platform::display_id(m).as_deref() == Some(id))
+            });
+            let screens = displays(el.available_monitors(), last.as_ref(), el.primary_monitor());
             screens.first()?;
             screens
         } else {
@@ -226,6 +255,7 @@ impl Desktop {
             next_layout: Instant::now() + Duration::from_secs(1),
             next_windows: Instant::now(),
             windows: Vec::new(),
+            crossing: None,
             fullscreen: false,
             interactive: false,
             pressed: false,
@@ -422,9 +452,21 @@ impl Desktop {
             .enumerate()
             .skip(1)
             .find_map(|(i, (_, area))| Some((i, from.crossing(p, *area)?)))?;
+        self.crossing = Some(Crossing {
+            from: self.screens[0].0.clone(),
+            to: self.screens[i].0.clone(),
+            settled: now + SETTLE,
+        });
         self.screens.swap(0, i);
         self.place(window, now);
         Some(at)
+    }
+
+    /// The monitor she was carried to, reported once it has settled, or right
+    /// away without a time. Losing a monitor does not count, so she returns
+    /// to it once it is connected again.
+    pub fn take_carried_to(&mut self, now: Option<Instant>) -> Option<String> {
+        settle(&mut self.crossing, &self.screens, now).and_then(|m| platform::display_id(&m))
     }
 
     pub fn cursor_position(&self) -> Option<Vec2> {
@@ -561,6 +603,9 @@ mod platform {
     pub(super) fn work_area(_: &winit::monitor::MonitorHandle) -> Option<WorkArea> {
         None
     }
+    pub(super) fn display_id(_: &winit::monitor::MonitorHandle) -> Option<String> {
+        None
+    }
     pub(super) fn cursor(_: &State, _: &WorkArea) -> Option<Vec2> {
         None
     }
@@ -651,6 +696,34 @@ mod tests {
             main.crossing(at + Vec2::Y * 1800., below),
             Some(Vec2::new(60., 115.))
         );
+    }
+
+    #[test]
+    fn a_crossing_is_remembered_only_while_both_monitors_stay() {
+        let area = screen(0, 0, 1200, 800, 1.);
+        let start = Instant::now();
+        let later = Some(start + SETTLE);
+        let crossing = || {
+            Some(Crossing {
+                from: 2,
+                to: 1,
+                settled: start + SETTLE,
+            })
+        };
+        let all = [(1, area), (2, area), (3, area)];
+        let mut carried = crossing();
+        assert_eq!(settle(&mut carried, &all, Some(start)), None);
+        assert_eq!(settle(&mut carried, &all, later), Some(1));
+        assert_eq!(settle(&mut carried, &all, later), None);
+        // Either one can be listed at the time of the move, but gone soon after.
+        for left in [[(1, area), (3, area)], [(2, area), (3, area)]] {
+            let mut unplugged = crossing();
+            assert_eq!(settle(&mut unplugged, &all, Some(start)), None);
+            assert_eq!(settle(&mut unplugged, &left, later), None);
+            assert_eq!(settle(&mut unplugged, &all, later), None);
+        }
+        // Quitting does not wait.
+        assert_eq!(settle(&mut crossing(), &all, None), Some(1));
     }
 
     #[test]

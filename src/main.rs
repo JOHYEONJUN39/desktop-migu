@@ -460,10 +460,10 @@ impl Stage {
     }
     fn apply_settings(&mut self, settings: Settings) {
         let old = std::mem::replace(&mut self.settings, settings);
-        if settings.size_percent != old.size_percent && self.tutorial.is_none() {
+        if self.settings.size_percent != old.size_percent && self.tutorial.is_none() {
             self.reframe(1., None);
         }
-        if settings.sound != old.sound {
+        if self.settings.sound != old.sound {
             self.sync_audio();
         }
     }
@@ -1189,7 +1189,7 @@ impl App {
     fn sync_tray(&self) {
         if let Some(tray) = &self.tray {
             tray.set_state(
-                self.settings,
+                self.settings.clone(),
                 self.start_on_login,
                 self.stages.len() > 1,
                 self.updates.status(),
@@ -1200,12 +1200,24 @@ impl App {
     fn save_settings(&mut self) {
         self.settings.save();
         for stage in &mut self.stages {
-            stage.apply_settings(self.settings);
+            stage.apply_settings(self.settings.clone());
+        }
+    }
+
+    fn remember_display(&mut self, now: Option<Instant>) {
+        let carried_to = self
+            .stages
+            .iter_mut()
+            .filter_map(|s| s.desktop.as_mut()?.take_carried_to(now))
+            .last();
+        if carried_to.is_some() && carried_to != self.settings.display {
+            self.settings.display = carried_to;
+            self.save_settings();
         }
     }
 
     fn add(&mut self, el: &ActiveEventLoop) -> Result<()> {
-        let desktop = Desktop::new(el);
+        let desktop = Desktop::new(el, self.settings.display.as_deref());
         let first = self.stages.is_empty();
         let tutorial = first && !self.settings.tutorial_done;
         let attributes = Window::default_attributes().with_title(strings::PRODUCT);
@@ -1265,7 +1277,7 @@ impl App {
             window.map(Arc::new),
             desktop,
             lesson.map(Arc::new),
-            self.settings,
+            self.settings.clone(),
             tutorial.then(Language::system),
             &self.stages,
         ))?;
@@ -1353,7 +1365,7 @@ impl ApplicationHandler<Command> for App {
         // She can still play without a tray, such as on a bare X11 session.
         match Tray::new(
             Language::system(),
-            self.settings,
+            self.settings.clone(),
             self.start_on_login,
             self.proxy.clone(),
         ) {
@@ -1410,6 +1422,7 @@ impl ApplicationHandler<Command> for App {
         }
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.remember_display(None);
         // Drop the GPU surfaces before winit tears down the Wayland connection.
         self.launch_count = self.stages.len();
         self.stages.clear();
@@ -1447,6 +1460,7 @@ impl ApplicationHandler<Command> for App {
             self.settings.tutorial_done = true;
             self.save_settings();
         }
+        self.remember_display(Some(now));
         self.company.update(&mut self.stages, now);
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
